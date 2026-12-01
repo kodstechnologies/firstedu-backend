@@ -913,6 +913,7 @@ export const getTestsAndBundles = async (options = {}) => {
     studentId,
     isLandingPage,
     applicableFor,
+    isFree = false,
   } = options;
 
   const pageNum = parseInt(page);
@@ -931,6 +932,7 @@ export const getTestsAndBundles = async (options = {}) => {
       sortOrder,
       applicableFor: finalApplicableFor,
       studentId,
+      isFree,
     });
     return {
       items: result.tests.map((t) => ({
@@ -1034,6 +1036,7 @@ export const getTestsAndBundles = async (options = {}) => {
       sortBy,
       sortOrder,
       studentId,
+      isFree,
     });
     return {
       items: result.bundles.map((b) => ({
@@ -1099,6 +1102,7 @@ export const getTestsAndBundles = async (options = {}) => {
       sortOrder,
       studentId,
       applicableFor: finalApplicableFor,
+      isFree,
     }),
     getTestBundles({
       page: 1,
@@ -1108,6 +1112,7 @@ export const getTestsAndBundles = async (options = {}) => {
       sortBy,
       sortOrder,
       studentId,
+      isFree,
     }),
   ]);
 
@@ -1188,9 +1193,13 @@ export const getTests = async (options = {}) => {
     sortOrder = "desc",
     applicableFor,
     studentId,
+    isFree = false,
   } = options;
 
   const query = { isPublished: true };
+  if (isFree) {
+    query.price = 0;
+  }
   if (applicableFor) {
     query.applicableFor = Array.isArray(applicableFor)
       ? { $in: applicableFor }
@@ -1571,9 +1580,13 @@ export const getTestBundles = async (options = {}) => {
     sortBy = "createdAt",
     sortOrder = "desc",
     studentId,
+    isFree = false,
   } = options;
 
   const query = { isActive: true };
+  if (isFree) {
+    query.price = 0;
+  }
   if (search) {
     const regex = { $regex: search, $options: "i" };
     query.$or = [{ name: regex }, { description: regex }];

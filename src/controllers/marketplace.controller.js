@@ -316,6 +316,7 @@ export const getTestsAndBundles = asyncHandler(async (req, res) => {
     sortBy = "createdAt",
     sortOrder = "desc",
     applicableFor,
+    isFree,
   } = req.query;
   const studentId = req.user?._id;
   const isLandingPage = req.originalUrl.includes("/landing-page");
@@ -332,6 +333,7 @@ export const getTestsAndBundles = asyncHandler(async (req, res) => {
     studentId,
     isLandingPage,
     applicableFor,
+    isFree: isFree === "true" || isFree === true,
   });
 
   return res
