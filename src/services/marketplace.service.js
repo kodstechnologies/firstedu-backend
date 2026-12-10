@@ -920,7 +920,12 @@ export const getTestsAndBundles = async (options = {}) => {
   const limitNum = parseInt(limit);
 
   if (type === "test") {
-    const defaultTestApplicableFor = isLandingPage ? ["test", "trending_test"] : ["test"];
+    const defaultTestApplicableFor = DIRECT_PURCHASABLE_TEST_TYPES.filter(
+      (t) => !["certificate", "Olympiads", "olympiads", "tournament", "tournaments"].includes(t)
+    );
+    if (!defaultTestApplicableFor.includes("trending_test")) {
+      defaultTestApplicableFor.push("trending_test");
+    }
     const finalApplicableFor = applicableFor ? applicableFor : defaultTestApplicableFor;
     const result = await getTests({
       page: pageNum,
@@ -1085,7 +1090,7 @@ export const getTestsAndBundles = async (options = {}) => {
   const baseTestTypes = DIRECT_PURCHASABLE_TEST_TYPES.filter(
     (type) => !["certificate", "Olympiads", "olympiads", "tournament", "tournaments"].includes(type)
   );
-  if (isLandingPage) {
+  if (!baseTestTypes.includes("trending_test")) {
     baseTestTypes.push("trending_test");
   }
   
@@ -1130,7 +1135,19 @@ export const getTestsAndBundles = async (options = {}) => {
     itemType: "testBundle",
   }));
 
+  const isFreeItem = (item) => {
+    const effectivePrice =
+      item?.discountedPrice !== undefined && item?.discountedPrice !== null
+        ? Number(item.discountedPrice)
+        : Number(item?.price ?? 0);
+    return effectivePrice === 0;
+  };
+
   const merged = [...testItems, ...bundleItems].sort((a, b) => {
+    const aFree = isFreeItem(a);
+    const bFree = isFreeItem(b);
+    if (aFree !== bFree) return aFree ? -1 : 1;
+
     const dateA = new Date(a.createdAt || 0).getTime();
     const dateB = new Date(b.createdAt || 0).getTime();
     return sortDesc ? dateB - dateA : dateA - dateB;

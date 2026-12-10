@@ -251,9 +251,35 @@ export const registerForTournament = asyncHandler(async (req, res) => {
   );
 });
 
+export const getLandingPageTournaments = asyncHandler(async (req, res) => {
+  const { page = 1, limit = 10, search, status, category } = req.query;
+
+  const result = await tournamentService.getTournaments({
+    page,
+    limit,
+    search,
+    status: status || undefined,
+    isPublished: true,
+    category: category || undefined,
+  });
+
+  const tournamentsWithStatus = (result.tournaments || []).map((tournament) =>
+    withEventStatus(tournament, false)
+  );
+
+  return res.status(200).json(
+    ApiResponse.success(
+      tournamentsWithStatus,
+      "Tournaments fetched successfully",
+      result.pagination
+    )
+  );
+});
+
 export default {
   createTournament,
   getTournaments,
+  getLandingPageTournaments,
   getTournamentById,
   updateTournament,
   deleteTournament,

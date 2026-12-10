@@ -58,7 +58,11 @@ import {
 } from "../controllers/studentSupport.controller.js";
 import { verifyJWT } from "../middleware/auth.middleware.js";
 import { getWorkshopById } from "../controllers/workshop.controller.js";
-import { getTournamentById } from "../controllers/tournament.controller.js";
+import {
+  getTournamentById,
+  getLandingPageTournaments,
+} from "../controllers/tournament.controller.js";
+import { listOlympiads } from "../controllers/studentOlympiad.controller.js";
 import { getFreeMaterialsLandingPage } from "../controllers/marketplace.controller.js";
 import { getActiveHeroSlides } from "../controllers/heroSlide.controller.js";
 
@@ -99,7 +103,9 @@ router.post(
 router.get("/courses", getCourses);
 router.get("/courses/:id", getCourseByIdLandingPage);
 router.get("/workshops/:id", getWorkshopById);
+router.get("/tournaments", getLandingPageTournaments);
 router.get("/tournaments/:id", getTournamentById);
+router.get("/olympiads", listOlympiads);
 router.get("/live-competitions/:id", getLiveCompetitionById);
 router.get("/events", getAllEvents);
 router.get("/qna", getAllQnAsLandingPage);

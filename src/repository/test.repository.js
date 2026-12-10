@@ -113,7 +113,51 @@ const findAllTests = async (filter = {}, options = {}) => {
     const pageNum = parseInt(page);
     const limitNum = parseInt(limit);
     const skip = (pageNum - 1) * limitNum;
-    const sort = { [sortBy]: sortOrder === "desc" ? -1 : 1 };
+    const sortDir = sortOrder === "desc" ? -1 : 1;
+    const sort = { [sortBy]: sortDir };
+
+    // When using default createdAt sort and not filtering strictly by price,
+    // always show free tests (price === 0) first, then paid tests.
+    if (sortBy === "createdAt" && query.price === undefined) {
+      const freeQuery = { ...query, price: 0 };
+      const paidQuery = { ...query, price: { $gt: 0 } };
+
+      const [freeCount, paidCount] = await Promise.all([
+        Test.countDocuments(freeQuery),
+        Test.countDocuments(paidQuery),
+      ]);
+      const total = freeCount + paidCount;
+
+      let tests = [];
+      if (skip < freeCount) {
+        const freeTests = await populateQuestionBankWithCategories(
+          Test.find(freeQuery).sort(sort).skip(skip).limit(limitNum)
+        );
+        tests = [...freeTests];
+        const remaining = limitNum - tests.length;
+        if (remaining > 0 && paidCount > 0) {
+          const paidTests = await populateQuestionBankWithCategories(
+            Test.find(paidQuery).sort(sort).skip(0).limit(remaining)
+          );
+          tests = [...tests, ...paidTests];
+        }
+      } else {
+        const paidSkip = skip - freeCount;
+        tests = await populateQuestionBankWithCategories(
+          Test.find(paidQuery).sort(sort).skip(paidSkip).limit(limitNum)
+        );
+      }
+
+      return {
+        tests,
+        pagination: {
+          page: pageNum,
+          limit: limitNum,
+          total,
+          pages: Math.ceil(total / limitNum) || 1,
+        },
+      };
+    }
 
     const [tests, total] = await Promise.all([
       populateQuestionBankWithCategories(
@@ -229,16 +273,26 @@ const findAllBundles = async (filter = {}, options = {}) => {
 
     if (category) {
       const descendantIds = await categoryRepository.findDescendantIds(category);
-      const bankIds = await QuestionBank.find({ categories: { $in: descendantIds } }).distinct("_id");
-      
+      const [bankIds, aiBankIds] = await Promise.all([
+        QuestionBank.find({ categories: { $in: descendantIds } }).distinct("_id"),
+        AiQuestionBank.find({ categories: { $in: descendantIds } }).distinct("_id"),
+      ]);
+
       const matchedTests = await Test.find({
         $or: [
           { questionBank: { $in: bankIds } },
+          { aiQuestionBank: { $in: aiBankIds } },
           { categoryId: { $in: descendantIds } }
         ]
       }).distinct("_id");
 
-      query.tests = { $in: matchedTests };
+      query.$and = query.$and || [];
+      query.$and.push({
+        $or: [
+          { tests: { $in: matchedTests } },
+          { category: { $in: descendantIds } },
+        ],
+      });
     }
 
     if (typeof isActive !== "undefined") {
@@ -247,13 +301,57 @@ const findAllBundles = async (filter = {}, options = {}) => {
 
     if (search) {
       const regex = { $regex: search, $options: "i" };
-      query.$or = [{ name: regex }, { description: regex }];
+      query.$and = query.$and || [];
+      query.$and.push({ $or: [{ name: regex }, { description: regex }] });
     }
 
     const pageNum = parseInt(page);
     const limitNum = parseInt(limit);
     const skip = (pageNum - 1) * limitNum;
-    const sort = { [sortBy]: sortOrder === "desc" ? -1 : 1 };
+    const sortDir = sortOrder === "desc" ? -1 : 1;
+    const sort = { [sortBy]: sortDir };
+
+    // Show free bundles (price === 0) first when using default createdAt sort
+    if (sortBy === "createdAt" && query.price === undefined) {
+      const freeQuery = { ...query, price: 0 };
+      const paidQuery = { ...query, price: { $gt: 0 } };
+
+      const [freeCount, paidCount] = await Promise.all([
+        TestBundle.countDocuments(freeQuery),
+        TestBundle.countDocuments(paidQuery),
+      ]);
+      const total = freeCount + paidCount;
+
+      let bundles = [];
+      if (skip < freeCount) {
+        const freeBundles = await populateBundleTests(
+          TestBundle.find(freeQuery).sort(sort).skip(skip).limit(limitNum)
+        );
+        bundles = [...freeBundles];
+        const remaining = limitNum - bundles.length;
+        if (remaining > 0 && paidCount > 0) {
+          const paidBundles = await populateBundleTests(
+            TestBundle.find(paidQuery).sort(sort).skip(0).limit(remaining)
+          );
+          bundles = [...bundles, ...paidBundles];
+        }
+      } else {
+        const paidSkip = skip - freeCount;
+        bundles = await populateBundleTests(
+          TestBundle.find(paidQuery).sort(sort).skip(paidSkip).limit(limitNum)
+        );
+      }
+
+      return {
+        bundles,
+        pagination: {
+          page: pageNum,
+          limit: limitNum,
+          total,
+          pages: Math.ceil(total / limitNum) || 1,
+        },
+      };
+    }
 
     const [bundles, total] = await Promise.all([
       populateBundleTests(
