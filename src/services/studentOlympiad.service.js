@@ -70,6 +70,9 @@ export const getOlympiads = async (options = {}) => {
     if (statusQuery) Object.assign(query, statusQuery);
   }
 
+  const publishedTestIds = await Test.find({ isPublished: true }).distinct("_id");
+  query.testId = { $in: publishedTestIds };
+
   const pageNum = parseInt(page, 10);
   const limitNum = parseInt(limit, 10);
   const skip = (pageNum - 1) * limitNum;
@@ -93,7 +96,7 @@ export const getOlympiads = async (options = {}) => {
     OlympiadTest.countDocuments(query),
   ]);
 
-  // Filter out any olympiad whose test is not published
+  // Safety guard in case a test was unpublished between queries
   const filtered = olympiads.filter((o) => o.testId !== null);
 
   let registeredEventIds = new Set();
