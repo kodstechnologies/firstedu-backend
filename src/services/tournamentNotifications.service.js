@@ -4,7 +4,30 @@ import eventRegistrationRepository from "../repository/eventRegistration.reposit
 import studentRepository from "../repository/student.repository.js";
 import { sendNotificationToMultipleStudents } from "./notification.service.js";
 import { isStudentQualifiedAfterStage } from "./tournament.service.js";
-import { sendEventStartReminderEmail, sendEventStartEmail, sendEventResultEmail } from "../utils/sendEmail.js";
+import {
+  sendEventStartReminderEmail,
+  sendEventStartEmail,
+  sendEventResultEmail,
+  sendBulkEmailsWithRetry,
+} from "../utils/sendEmail.js";
+
+const sendTournamentEmailBatch = async (label, studentIds, sendFn) => {
+  if (!studentIds || studentIds.length === 0) return;
+  const studentsData = await studentRepository.findAll(
+    { _id: { $in: studentIds } },
+    { limit: 5000 }
+  );
+  const recipients = (studentsData.students || []).filter((s) => Boolean(s.email));
+  if (recipients.length === 0) return;
+
+  const summary = await sendBulkEmailsWithRetry(recipients, sendFn);
+  console.log(
+    `[TournamentEmail] ${label}: sent ${summary.sent}/${summary.total}, failed ${summary.failed}.`
+  );
+  if (summary.failed > 0) {
+    console.error(`[TournamentEmail] ${label} failures:`, summary.errors.slice(0, 20));
+  }
+};
 
 const WINDOW_MS = 4 * 60 * 1000; // 4-minute grace period
 
@@ -79,21 +102,19 @@ const notifyStageStart = async (tournament, stage) => {
   // Send emails in background — does NOT block cron tick
   setImmediate(async () => {
     try {
-      const studentsData = await studentRepository.findAll(
-        { _id: { $in: studentIds } },
-        { limit: 5000 }
+      await sendTournamentEmailBatch(
+        `Exact start "${tournament.title} - ${stage.name}"`,
+        studentIds,
+        (s) =>
+          sendEventStartEmail({
+            email: s.email,
+            name: s.name,
+            eventName: `${tournament.title} (${stage.name})`,
+            eventType: "tournament",
+            startTime: stage.startTime,
+            throwOnError: true,
+          })
       );
-      for (const s of (studentsData.students || [])) {
-        if (!s.email) continue;
-        await sendEventStartEmail({
-          email: s.email,
-          name: s.name,
-          eventName: `${tournament.title} (${stage.name})`,
-          eventType: "tournament",
-          startTime: stage.startTime,
-        });
-      }
-      console.log(`[TournamentEmail] 📧 Exact start emails sent for "${tournament.title} - ${stage.name}" to ${studentIds.length} students.`);
     } catch (err) {
       console.error(`[TournamentEmail] Error sending exact start emails for "${tournament.title}":`, err);
     }
@@ -148,21 +169,19 @@ const notifyStageReminder = async (tournament, stage) => {
   // Send emails in background — does NOT block cron tick
   setImmediate(async () => {
     try {
-      const studentsData = await studentRepository.findAll(
-        { _id: { $in: studentIds } },
-        { limit: 5000 }
+      await sendTournamentEmailBatch(
+        `11-min reminder "${tournament.title} - ${stage.name}"`,
+        studentIds,
+        (s) =>
+          sendEventStartReminderEmail({
+            email: s.email,
+            name: s.name,
+            eventName: `${tournament.title} (${stage.name})`,
+            eventType: "tournament",
+            startTime: stage.startTime,
+            throwOnError: true,
+          })
       );
-      for (const s of (studentsData.students || [])) {
-        if (!s.email) continue;
-        await sendEventStartReminderEmail({
-          email: s.email,
-          name: s.name,
-          eventName: `${tournament.title} (${stage.name})`,
-          eventType: "tournament",
-          startTime: stage.startTime,
-        });
-      }
-      console.log(`[TournamentEmail] 📧 11-min reminder emails sent for "${tournament.title} - ${stage.name}" to ${studentIds.length} students.`);
     } catch (err) {
       console.error(`[TournamentEmail] Error sending reminder emails for "${tournament.title}":`, err);
     }
@@ -240,25 +259,23 @@ const notifyStageResults = async (tournament, stageIndex, stage, orderedStages) 
         });
 
         const allStudentIds = [...qualified, ...notQualified];
-        if (allStudentIds.length === 0) return;
-        const studentsData = await studentRepository.findAll(
-          { _id: { $in: allStudentIds } },
-          { limit: 5000 }
+        await sendTournamentEmailBatch(
+          `Final results "${tournament.title}"`,
+          allStudentIds,
+          (s) => {
+            const lbEntry = lbMap.get(s._id.toString());
+            return sendEventResultEmail({
+              email: s.email,
+              name: s.name,
+              eventName: tournament.title,
+              eventType: "tournament",
+              score: lbEntry?.score,
+              maxScore: lbEntry?.maxScore,
+              rank: lbEntry?.rank,
+              throwOnError: true,
+            });
+          }
         );
-        for (const s of (studentsData.students || [])) {
-          if (!s.email) continue;
-          const lbEntry = lbMap.get(s._id.toString());
-          await sendEventResultEmail({
-            email: s.email,
-            name: s.name,
-            eventName: tournament.title,
-            eventType: "tournament",
-            score: lbEntry?.score,
-            maxScore: lbEntry?.maxScore,
-            rank: lbEntry?.rank,
-          });
-        }
-        console.log(`[TournamentEmail] 📧 Final result emails sent for "${tournament.title}" to ${allStudentIds.length} students.`);
       } catch (err) {
         console.error(`[TournamentEmail] Error sending final result emails for "${tournament.title}":`, err);
       }
@@ -286,20 +303,18 @@ const notifyStageResults = async (tournament, stageIndex, stage, orderedStages) 
     // Email only qualified students for intermediate rounds
     setImmediate(async () => {
       try {
-        const studentsData = await studentRepository.findAll(
-          { _id: { $in: qualified } },
-          { limit: 5000 }
+        await sendTournamentEmailBatch(
+          `Intermediate results "${tournament.title} - ${stage.name}"`,
+          qualified,
+          (s) =>
+            sendEventResultEmail({
+              email: s.email,
+              name: s.name,
+              eventName: `${tournament.title} (${stage.name} Round)`,
+              eventType: "tournament",
+              throwOnError: true,
+            })
         );
-        for (const s of (studentsData.students || [])) {
-          if (!s.email) continue;
-          await sendEventResultEmail({
-            email: s.email,
-            name: s.name,
-            eventName: `${tournament.title} (${stage.name} Round)`,
-            eventType: "tournament",
-          });
-        }
-        console.log(`[TournamentEmail] 📧 Intermediate result emails sent for "${tournament.title} - ${stage.name}" to ${qualified.length} qualified students.`);
       } catch (err) {
         console.error(`[TournamentEmail] Error sending intermediate result emails for "${tournament.title}":`, err);
       }
@@ -351,18 +366,30 @@ export const runTournamentNotificationTick = async () => {
       // Reminder: ~11 minutes before
       const elevenMinsMs = 11 * 60 * 1000;
       if (timeToStartMs <= elevenMinsMs && timeToStartMs >= elevenMinsMs - WINDOW_MS) {
-        await notifyStageReminder(t, stage);
+        try {
+          await notifyStageReminder(t, stage);
+        } catch (err) {
+          console.error(`[TournamentNotifications] Error in notifyStageReminder for "${t.title}" (${stage.name}):`, err);
+        }
       }
 
       // Start: ~1 minute before
       const oneMinMs = 1 * 60 * 1000;
       if (timeToStartMs <= oneMinMs && timeToStartMs >= oneMinMs - WINDOW_MS) {
-        await notifyStageStart(t, stage);
+        try {
+          await notifyStageStart(t, stage);
+        } catch (err) {
+          console.error(`[TournamentNotifications] Error in notifyStageStart for "${t.title}" (${stage.name}):`, err);
+        }
       }
 
       // Results: Within WINDOW_MS after the stage ends
       if (timeSinceResultMs >= 0 && timeSinceResultMs <= WINDOW_MS) {
-        await notifyStageResults(t, i, stage, ordered);
+        try {
+          await notifyStageResults(t, i, stage, ordered);
+        } catch (err) {
+          console.error(`[TournamentNotifications] Error in notifyStageResults for "${t.title}" (${stage.name}):`, err);
+        }
       }
     }
   }

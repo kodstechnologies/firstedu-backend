@@ -54,6 +54,9 @@ const transporter = nodemailer.createTransport({
   host: process.env.SMTP_HOST,
   port: parseInt(process.env.SMTP_PORT) || 587,
   secure: process.env.SMTP_SECURE === 'true' || process.env.SMTP_PORT === '465', // Convert to boolean
+  pool: true,
+  maxConnections: 5,
+  maxMessages: 100,
   auth: {
     user: process.env.SMTP_EMAIL,
     pass: process.env.SMTP_PASSWORD,
@@ -577,8 +580,8 @@ export const sendTicketReplyEmail = async (email, name, ticketNumber, message) =
  * Send 10-minute start reminder email for a Tournament or Olympiad.
  * @param {Object} payload - { email, name, eventName, eventType, startTime }
  */
-export const sendEventStartReminderEmail = async ({ email, name, eventName, eventType, startTime }) => {
-  if (!email) return;
+export const sendEventStartReminderEmail = async ({ email, name, eventName, eventType, startTime, throwOnError = false }) => {
+  if (!email) return false;
   try {
     let eventLabel = "Event";
     if (eventType) {
@@ -635,8 +638,11 @@ export const sendEventStartReminderEmail = async ({ email, name, eventName, even
         </div>
       `,
     });
+    return true;
   } catch (err) {
     console.error(`❌ Error sending event start reminder email to ${email}:`, err.message);
+    if (throwOnError) throw err;
+    return false;
   }
 };
 
@@ -644,8 +650,8 @@ export const sendEventStartReminderEmail = async ({ email, name, eventName, even
  * Send exact start time email for a Tournament, Live Competition, or Olympiad.
  * @param {Object} payload - { email, name, eventName, eventType, startTime }
  */
-export const sendEventStartEmail = async ({ email, name, eventName, eventType, startTime }) => {
-  if (!email) return;
+export const sendEventStartEmail = async ({ email, name, eventName, eventType, startTime, throwOnError = false }) => {
+  if (!email) return false;
   try {
     let eventLabel = "Event";
     if (eventType) {
@@ -702,8 +708,11 @@ export const sendEventStartEmail = async ({ email, name, eventName, eventType, s
         </div>
       `,
     });
+    return true;
   } catch (err) {
     console.error(`❌ Error sending event start email to ${email}:`, err.message);
+    if (throwOnError) throw err;
+    return false;
   }
 };
 
@@ -713,8 +722,8 @@ export const sendEventStartEmail = async ({ email, name, eventName, eventType, s
  * Simple message: results are now live, go check the app/website.
  * @param {Object} payload - { email, name, eventName, eventType, score, maxScore, rank }
  */
-export const sendEventResultEmail = async ({ email, name, eventName, eventType, score, maxScore, rank }) => {
-  if (!email) return;
+export const sendEventResultEmail = async ({ email, name, eventName, eventType, score, maxScore, rank, throwOnError = false }) => {
+  if (!email) return false;
   try {
     let eventLabel = "Event";
     if (eventType) {
@@ -780,8 +789,11 @@ export const sendEventResultEmail = async ({ email, name, eventName, eventType, 
         </div>
       `,
     });
+    return true;
   } catch (err) {
     console.error(`❌ Error sending event result email to ${email}:`, err.message);
+    if (throwOnError) throw err;
+    return false;
   }
 };
 /**
@@ -843,5 +855,79 @@ export const sendEventUpdateEmail = async ({ email, name, eventName, eventType, 
     console.error(`❌ Error sending event update email to ${email}:`, err.message);
   }
 };
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+const isNonRetryableEmailError = (err) => {
+  if (!err) return false;
+  if (err instanceof ApiError && err.statusCode >= 400 && err.statusCode < 500) return true;
+  // Permanent SMTP 5xx rejections (e.g. 550 invalid mailbox) should not be retried
+  const code = Number(err.responseCode);
+  if (code >= 500 && code < 600 && code !== 554) return true;
+  return false;
+};
+
+/**
+ * Send bulk emails in rate-limited batches with per-recipient exponential-backoff retries.
+ * @param {Array} items - Items to iterate (e.g. student records)
+ * @param {Function} sendFn - Async function receiving one item; should throw on failure
+ * @param {Object} [options]
+ * @param {number} [options.batchSize=10] - Concurrent emails per batch
+ * @param {number} [options.delayBetweenBatchesMs=1000] - Pause between batches to respect SMTP rate limits
+ * @param {number} [options.maxRetries=2] - Retry attempts after initial failure
+ * @param {number} [options.baseRetryDelayMs=1000] - Initial backoff delay (doubles each retry)
+ * @returns {Promise<{ total: number, sent: number, failed: number, errors: Array<{ email: string, message: string }> }>}
+ */
+export const sendBulkEmailsWithRetry = async (
+  items,
+  sendFn,
+  {
+    batchSize = 10,
+    delayBetweenBatchesMs = 1000,
+    maxRetries = 2,
+    baseRetryDelayMs = 1000,
+  } = {}
+) => {
+  const list = Array.isArray(items) ? items : [];
+  let sent = 0;
+  let failed = 0;
+  const errors = [];
+
+  const sendOneWithRetry = async (item) => {
+    let lastErr;
+    for (let attempt = 0; attempt <= maxRetries; attempt++) {
+      try {
+        const result = await sendFn(item);
+        if (result === false) {
+          throw new Error("Email send returned false");
+        }
+        sent += 1;
+        return;
+      } catch (err) {
+        lastErr = err;
+        if (attempt === maxRetries || isNonRetryableEmailError(err)) {
+          break;
+        }
+        await sleep(baseRetryDelayMs * 2 ** attempt);
+      }
+    }
+    failed += 1;
+    errors.push({
+      email: item?.email || "unknown",
+      message: lastErr?.message || "Unknown email error",
+    });
+  };
+
+  for (let i = 0; i < list.length; i += batchSize) {
+    const batch = list.slice(i, i + batchSize);
+    await Promise.all(batch.map(sendOneWithRetry));
+    if (i + batchSize < list.length && delayBetweenBatchesMs > 0) {
+      await sleep(delayBetweenBatchesMs);
+    }
+  }
+
+  return { total: list.length, sent, failed, errors };
+};
+
 
 
