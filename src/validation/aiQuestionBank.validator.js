@@ -1,11 +1,23 @@
 import Joi from "joi";
 
+const imageListSchema = Joi.array()
+  .items(Joi.string().trim())
+  .max(5)
+  .optional()
+  .allow(null);
+
+const tagFields = {
+  chapterId: Joi.string().trim().max(200).optional().allow("", null),
+  subtopic: Joi.string().trim().max(500).optional().allow("", null),
+};
+
 const optionSchema = Joi.object({
   // Allow empty text when the option is image-only.
   text: Joi.string().allow("").optional(),
   isCorrect: Joi.boolean().default(false),
   // FE edit form often sends imageUrl: null on text options — allow & ignore.
   imageUrl: Joi.string().trim().optional().allow("", null),
+  imageUrls: imageListSchema,
   _id: Joi.alternatives()
     .try(Joi.string().trim(), Joi.object())
     .optional()
@@ -53,6 +65,8 @@ const connectedSubQuestionSchema = Joi.object({
     .try(Joi.string().trim(), Joi.array().items(Joi.string().trim()))
     .optional()
     .allow(null, ""),
+  imageUrls: imageListSchema,
+  ...tagFields,
 }).unknown(true);
 
 const aiQuestionItemSchema = Joi.object({
@@ -116,6 +130,9 @@ const aiQuestionItemSchema = Joi.object({
   topic: Joi.string().trim().optional(),
   topicId: Joi.string().trim().optional().allow("", null),
   chapter: Joi.string().trim().optional().allow("", null),
+  ...tagFields,
+  imageUrls: imageListSchema,
+  passageImageUrls: imageListSchema,
   difficulty: Joi.string()
     .valid("easy", "medium", "hard")
     .optional()
@@ -175,6 +192,8 @@ const createAiQuestionBankWithQuestions = Joi.object({
     .default("medium"),
   generationTopic: Joi.string().trim().allow("", null).optional(),
   aiProvider: Joi.string().trim().default("gemini"),
+  examType: Joi.string().trim().max(100).optional().allow("", null),
+  examPaper: Joi.string().trim().max(100).optional().allow("", null),
   useSectionWise: Joi.boolean().default(false),
   negativeMarks: Joi.number().min(0).optional().default(1),
   durationMinutes: Joi.number().min(1).optional(),
@@ -219,6 +238,9 @@ const updateAiQuestion = Joi.object({
   topic: Joi.string().trim().optional(),
   topicId: Joi.string().trim().optional().allow("", null),
   chapter: Joi.string().trim().optional().allow("", null),
+  ...tagFields,
+  imageUrls: imageListSchema,
+  passageImageUrls: imageListSchema,
   difficulty: Joi.string()
     .valid("easy", "medium", "hard", "Easy", "Medium", "Hard")
     .optional()
@@ -240,7 +262,31 @@ const updateAiQuestion = Joi.object({
   .unknown(true)
   .min(1);
 
+const updateAiQuestionTags = Joi.object({
+  chapter: Joi.string().trim().max(500).required(),
+  chapterId: Joi.string().trim().max(200).optional().allow("", null),
+  subtopic: Joi.string().trim().max(500).optional().allow("", null),
+});
+
+const keptImages = Joi.array().items(Joi.string().trim()).max(5);
+
+const updateAiQuestionImages = Joi.object({
+  question: keptImages.optional(),
+  passage: keptImages.optional(),
+  options: Joi.array()
+    .items(
+      Joi.object({
+        index: Joi.number().integer().min(0).required(),
+        keep: keptImages.default([]),
+      })
+    )
+    .max(20)
+    .default([]),
+});
+
 export default {
   createAiQuestionBankWithQuestions,
   updateAiQuestion,
+  updateAiQuestionTags,
+  updateAiQuestionImages,
 };

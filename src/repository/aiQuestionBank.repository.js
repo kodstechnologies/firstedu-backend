@@ -170,7 +170,7 @@ const findAll = async (filter = {}, options = {}) => {
     const [items, total] = await Promise.all([
       AiQuestionBank.find(query)
         .select(
-          "name categories overallDifficulty useSectionWise negativeMarks sections questionCount aiProvider generationTopic createdAt createdBy"
+          "name categories overallDifficulty useSectionWise negativeMarks sections questionCount aiProvider generationTopic examType examPaper createdAt createdBy"
         )
         .populate(categoryPopulate)
         .sort(sort)
@@ -235,7 +235,7 @@ const getQuestionsByBankId = async (bankId, options = {}) => {
     const { sortBy = "orderInBank", sortOrder = "asc", summary = false } = options;
     const sort = { [sortBy]: sortOrder === "desc" ? -1 : 1 };
     const select = summary
-      ? "questionText questionType difficulty marks negativeMarks orderInBank aiBatchNumber sectionIndex parentQuestionId isParent passage"
+      ? "questionText questionType difficulty marks negativeMarks orderInBank aiBatchNumber sectionIndex parentQuestionId isParent passage subject topic chapterId subtopic"
       : undefined;
     let query = AiQuestion.find({ aiQuestionBank: bankId }).sort(sort);
     if (select) query = query.select(select);
@@ -244,7 +244,7 @@ const getQuestionsByBankId = async (bankId, options = {}) => {
         .populate("createdBy", "name email")
         .populate(
           "childQuestions",
-          "questionText questionType options correctAnswer explanation marks negativeMarks imageUrl subject topic sectionIndex"
+          "questionText questionType options correctAnswer explanation marks negativeMarks imageUrl imageUrls passageImageUrls subject topic chapterId subtopic sectionIndex"
         );
     }
     return await query.lean();

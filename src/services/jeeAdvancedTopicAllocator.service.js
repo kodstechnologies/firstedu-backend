@@ -149,6 +149,31 @@ export const allocateTopicsFromPool = (pool = [], count = 0, opts = {}) => {
   return picked;
 };
 
+const RELEVANCE_WEIGHT = {
+  "very high": 0.87,
+  very_high: 0.87,
+  high: 0.83,
+  "medium-high": 0.68,
+  medium_high: 0.68,
+  medium: 0.52,
+  low: 0.3,
+};
+
+/** Stable chapter weight used to size each chapter's share of a paper. */
+export const chapterWeight = (item = {}, examType = "jee_advanced") => {
+  // Topic ids collide across exams, so only JEE Advanced reads this table.
+  const meta = examType === "jee_advanced" ? topicMeta(item.topicId) : {};
+  const cfg = loadConfig();
+  const weights = { ...DEFAULT_WEIGHTS, ...(cfg.weights || {}) };
+  const relevance = String(item.relevance || meta.priority || "").toLowerCase();
+  const base = Number(meta.weight ?? item.weight ?? RELEVANCE_WEIGHT[relevance] ?? 0.5);
+  const safeBase = Number.isFinite(base) && base > 0 ? base : 0.5;
+  return (
+    safeBase * (Number(weights.historical) || 1) +
+    priorityBonus(meta.priority || relevance, weights)
+  );
+};
+
 export const describeAllocation = (picked = []) =>
   picked.map((t) => ({
     topicId: t.topicId,

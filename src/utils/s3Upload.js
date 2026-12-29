@@ -1,4 +1,4 @@
-import { S3Client, PutObjectCommand, DeleteObjectCommand } from "@aws-sdk/client-s3";
+import { S3Client, PutObjectCommand, DeleteObjectCommand, GetObjectCommand } from "@aws-sdk/client-s3";
 import { nanoid } from "nanoid";
 import dotenv from "dotenv";
 
@@ -243,6 +243,20 @@ export const deleteFileFromCloudinary = async (fileUrl) => {
     console.error("S3 delete error:", err.message);
     return false;
   }
+};
+
+/** Read an object only when its URL points inside `folder` of this bucket. */
+export const readS3ObjectInFolder = async (fileUrl, folder) => {
+  ensureS3Configured();
+  const key = parseS3KeyFromUrl(fileUrl);
+  if (!key || !key.startsWith(`${folder}/`) || key.includes("..")) return null;
+  const object = await s3Client.send(
+    new GetObjectCommand({ Bucket: process.env.AWS_S3_BUCKET_NAME, Key: key })
+  );
+  return {
+    buffer: Buffer.from(await object.Body.transformToByteArray()),
+    contentType: object.ContentType || "application/octet-stream",
+  };
 };
 
 export default {

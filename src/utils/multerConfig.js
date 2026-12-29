@@ -1,4 +1,5 @@
 import multer from 'multer';
+import { ApiError } from './ApiError.js';
 
 const storage = multer.memoryStorage();
 
@@ -53,6 +54,23 @@ export const uploadAnyImages = multer({
   fileFilter: imageFileFilter,
   limits: { fileSize: 10 * 1024 * 1024 },
 }).any();
+
+const aiPaperImageUpload = multer({
+  storage,
+  fileFilter: imageFileFilter,
+  limits: { fileSize: 10 * 1024 * 1024, files: 40 },
+}).any();
+
+/** AI paper images: question, passage, and option_<index> fields. */
+export const uploadAiPaperImages = (req, res, next) =>
+  aiPaperImageUpload(req, res, (err) => {
+    if (!err) return next();
+    const message =
+      err.code === "LIMIT_FILE_SIZE"
+        ? "Each image must be 10 MB or smaller"
+        : err.message || "Image upload failed";
+    return next(new ApiError(400, message));
+  });
 
 // Combined file filter for PDF and images (for teacher signup with resume and profileImage)
 const pdfAndImageFileFilter = (req, file, cb) => {

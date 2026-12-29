@@ -174,6 +174,7 @@ export const createGenerationJob = (jobId, payload = {}) => {
 export const updateGenerationJob = (jobId, patch = {}) => {
     const existing = resolveExistingJob(jobId);
     if (!existing) return null;
+    if (String(existing.status || "").toLowerCase() === "discarded") return existing;
     let nextPatch = { ...patch };
     // Never let a stale API poll overwrite worker terminal status with "running".
     if (

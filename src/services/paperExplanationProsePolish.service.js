@@ -18,8 +18,8 @@ const isEnabled = () => {
 
 const getPolishModel = () =>
   String(
-    process.env.PAPER_EXPLANATION_POLISH_MODEL || "gpt-5.6-luna"
-  ).trim() || "gpt-5.6-luna";
+    process.env.PAPER_EXPLANATION_POLISH_MODEL || "gpt-6-luna"
+  ).trim() || "gpt-6-luna";
 
 const getPolishEffort = () =>
   String(process.env.PAPER_EXPLANATION_POLISH_EFFORT || "low")

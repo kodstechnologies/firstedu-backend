@@ -61,6 +61,8 @@ const aiQuestionBankSchema = new mongoose.Schema(
       default: "gemini",
       trim: true,
     },
+    examType: { type: String, trim: true, default: "" },
+    examPaper: { type: String, trim: true, default: "" },
     generationTopic: {
       type: String,
       trim: true,

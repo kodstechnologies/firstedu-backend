@@ -10,6 +10,7 @@ import {
   startAdvancedPaperJob,
   resumeAdvancedPaperJob,
   cancelAdvancedPaperJob,
+  discardAdvancedPaperJob,
 } from "../services/aiPoweredTestPipeline.service.js";
 import {
   getGenerationJob,
@@ -132,6 +133,21 @@ const resolvePaperJob = async (generationId) => {
       ? draft.questions
       : [];
   const persisted = await loadPersistedJob(id);
+
+  if (job?.status === "discarded" || persisted?.status === "discarded") {
+    return {
+      jobId: persisted?.jobId || job?.jobId || id,
+      generationId: persisted?.generationId || job?.generationId || id,
+      status: "discarded",
+      phase: "discarded",
+      message: "Paper discarded by user",
+      resumable: false,
+      questions: [],
+      totalQuestions: 0,
+      completedQuestions: 0,
+      failedQuestions: 0,
+    };
+  }
 
   if (!job) {
     if (!persisted) return null;
@@ -384,6 +400,9 @@ export const getExamQuestionJobStatus = asyncHandler(async (req, res) => {
 export const resumeExamQuestionJob = asyncHandler(async (req, res) => {
   const existing = await resolvePaperJob(req.params.jobId);
   if (!existing) throw new ApiError(404, "Generation job not found");
+  if (existing.status === "discarded") {
+    throw new ApiError(410, "This paper was discarded and cannot be resumed");
+  }
   const job = resumeAdvancedPaperJob(existing.jobId || req.params.jobId);
   const progress = progressFromJob(job);
   const generationId = job.generationId || job.jobId;
@@ -422,5 +441,16 @@ export const cancelExamQuestionJob = asyncHandler(async (req, res) => {
       "Generation job cancelled and destroyed"
     )
   );
+});
+
+/**
+ * POST /admin/ai-powered-test/questions/jobs/:jobId/discard
+ * Throw away a generated paper before it is confirmed. Nothing is saved to the bank.
+ */
+export const discardExamQuestionJob = asyncHandler(async (req, res) => {
+  const existing = await resolvePaperJob(req.params.jobId);
+  if (!existing) throw new ApiError(404, "Generation job not found");
+  const result = await discardAdvancedPaperJob(existing.jobId || req.params.jobId);
+  return res.status(200).json(ApiResponse.success(result, "Paper discarded"));
 });
 

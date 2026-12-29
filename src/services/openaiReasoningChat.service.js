@@ -140,7 +140,7 @@ export const callOpenAIReasoningJson = async ({
     const retryFn = typeof callWithRetries === "function" ? callWithRetries : async (fn) => fn();
     const toErrFn = typeof toError === "function" ? toError : (e) => e;
     const effort = String(reasoningEffort || "medium").toLowerCase();
-    const primary = String(model || "gpt-5.6-luna").trim();
+    const primary = String(model || "gpt-6-luna").trim();
     const tryModels =
         disableFallback || !isOpenAIReasoningModel(primary)
             ? [primary]

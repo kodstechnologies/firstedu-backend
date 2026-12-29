@@ -213,6 +213,9 @@ import {
   getAiQuestionsByBankId,
   deleteAiQuestionBank,
   updateAiQuestion,
+  updateAiQuestionTags,
+  updateAiQuestionImages,
+  getAiPaperImage,
 } from "../controllers/aiQuestionBank.controller.js";
 import {
   getAiBankDraft,
@@ -341,7 +344,7 @@ import {
   postAdminApproveWithdrawal,
   postAdminRejectWithdrawal,
 } from "../controllers/teacherWithdrawal.controller.js";
-import { uploadCourseMaterial, uploadImage, uploadAnyImages, uploadPDF, uploadSuccessStory, uploadPDFAndImage, uploadLiveCompetitionContent, uploadBlogContent } from '../utils/multerConfig.js';
+import { uploadCourseMaterial, uploadImage, uploadAnyImages, uploadAiPaperImages, uploadPDF, uploadSuccessStory, uploadPDFAndImage, uploadLiveCompetitionContent, uploadBlogContent } from '../utils/multerConfig.js';
 import {
   createEvent as createLiveCompetition,
   getEvents as getLiveCompetitions,
@@ -507,6 +510,9 @@ router.get(
 );
 router.delete("/ai-question-banks/:id", verifyJWT, deleteAiQuestionBank);
 router.put("/ai-questions/:id", verifyJWT, updateAiQuestion);
+router.patch("/ai-questions/:id/tags", verifyJWT, updateAiQuestionTags);
+router.put("/ai-questions/:id/images", verifyJWT, uploadAiPaperImages, updateAiQuestionImages);
+router.get("/ai-paper-images", verifyJWT, getAiPaperImage);
 
 // AI Powered Test create-flow draft (one per user; autosaved so work survives
 // refresh / tab close and can be resumed). Stored in its own collection.

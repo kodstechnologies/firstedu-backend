@@ -202,7 +202,7 @@ export const resolveVerificationStageModel = (stage = "solver") => {
     if (stage === "solver") {
         return (
             String(process.env.OPENAI_SOLVER_MODEL || process.env.AI_QB_SOLVER_MODEL || "")
-                .trim() || "o3"
+                .trim() || "gpt-6.2-sol"
         );
     }
     if (stage === "solver_b") {
@@ -213,7 +213,7 @@ export const resolveVerificationStageModel = (stage = "solver") => {
                     ""
             ).trim() ||
             String(process.env.OPENAI_SOLVER_MODEL || "").trim() ||
-            "o3-mini"
+            "gpt-6.1-terra"
         );
     }
     if (stage === "difficulty_judge") {
@@ -224,24 +224,24 @@ export const resolveVerificationStageModel = (stage = "solver") => {
                     ""
             ).trim() ||
             String(process.env.OPENAI_AUDIT_MODEL || "").trim() ||
-            "gpt-4o"
+            "gpt-6.1-terra"
         );
     }
     if (stage === "audit") {
         return (
             String(process.env.OPENAI_AUDIT_MODEL || process.env.OPENAI_CORRECTNESS_AUDIT_MODEL || "")
-                .trim() || "gpt-4o"
+                .trim() || "gpt-6.1-terra"
         );
     }
     return (
         String(process.env.OPENAI_QB_GENERATION_MODEL || process.env.OPENAI_CHAT_MODEL || "")
-            .trim() || "gpt-4o-mini"
+            .trim() || "gpt-6-luna"
     );
 };
 
-/** True for OpenAI o-series / reasoning models that reject temperature + json_object quirks. */
+/** True for OpenAI o-series / GPT-5+ reasoning models that reject temperature + json_object quirks. */
 export const isOpenAIReasoningModel = (model = "") =>
-    /^(o[0-9]|o[0-9]-|gpt-5)/i.test(String(model || "").trim());
+    /^(o[0-9]|o[0-9]-|gpt-[5-9])/i.test(String(model || "").trim());
 
 /**
  * reasoning_effort for o-series. Hard STEM → high; otherwise medium.
@@ -268,18 +268,18 @@ export const resolveReasoningEffort = ({
 };
 
 /**
- * Solver model fallback: stay on reasoning models before gpt-4o.
- * Default: primary → o4-mini → o3-mini → (optional gpt-4o if AI_QB_SOLVER_ALLOW_GPT4O_FALLBACK=1)
+ * Solver model fallback: stay on current GPT-6 reasoning tiers.
+ * Default: primary → gpt-6.1-terra → gpt-6-luna → (optional gpt-4o if AI_QB_SOLVER_ALLOW_GPT4O_FALLBACK=1)
  */
-export const resolveSolverFallbackChain = (primaryModel = "o3") => {
-    const primary = String(primaryModel || "o3").trim() || "o3";
+export const resolveSolverFallbackChain = (primaryModel = "gpt-6.2-sol") => {
+    const primary = String(primaryModel || "gpt-6.2-sol").trim() || "gpt-6.2-sol";
     const envChain = String(process.env.OPENAI_SOLVER_FALLBACK_CHAIN || "")
         .split(",")
         .map((s) => s.trim())
         .filter(Boolean);
     const defaults = [
-        String(process.env.OPENAI_SOLVER_FALLBACK_MODEL || "o3-mini").trim(),
-        "o3-mini",
+        String(process.env.OPENAI_SOLVER_FALLBACK_MODEL || "gpt-6.1-terra").trim(),
+        "gpt-6-luna",
     ].filter(Boolean);
     const allowGpt4o =
         process.env.AI_QB_SOLVER_ALLOW_GPT4O_FALLBACK === "1" ||

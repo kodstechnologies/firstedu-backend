@@ -417,6 +417,13 @@ const sanitizeConnectedQuestionForResponse = (questionObj = {}, subQuestions = [
     sourceType,
   }),
   imageUrl: questionObj.imageUrl || null,
+  ...(sourceType === "ai"
+    ? {
+        imageUrls: questionObj.imageUrls || [],
+        passageImageUrls: questionObj.passageImageUrls || [],
+        sourceType: "ai",
+      }
+    : {}),
   marks: questionObj.marks ?? 0,
   negativeMarks: questionObj.negativeMarks ?? 0,
   difficulty: questionObj.difficulty || null,
@@ -1105,10 +1112,10 @@ export const getExamSession = async (sessionId, studentId) => {
       test: "title description durationMinutes applicableFor questionBank aiQuestionBank paperSource",
       answers: {
         select:
-          "questionText questionType options subject topic marks negativeMarks difficulty isParent passage parentQuestionId childQuestions connectedQuestions imageUrl sectionIndex orderInBank",
+          "questionText questionType options subject topic marks negativeMarks difficulty isParent passage parentQuestionId childQuestions connectedQuestions imageUrl imageUrls passageImageUrls sectionIndex orderInBank",
         populate: {
           path: "childQuestions",
-          select: "questionText questionType options marks negativeMarks difficulty imageUrl",
+          select: "questionText questionType options marks negativeMarks difficulty imageUrl imageUrls",
         },
       },
     }
@@ -1148,10 +1155,10 @@ export const getExamSession = async (sessionId, studentId) => {
           test: "title description durationMinutes applicableFor questionBank aiQuestionBank paperSource",
           answers: {
             select:
-              "questionText questionType options subject topic marks negativeMarks difficulty isParent passage parentQuestionId childQuestions connectedQuestions imageUrl sectionIndex orderInBank",
+              "questionText questionType options subject topic marks negativeMarks difficulty isParent passage parentQuestionId childQuestions connectedQuestions imageUrl imageUrls passageImageUrls sectionIndex orderInBank",
             populate: {
               path: "childQuestions",
-              select: "questionText questionType options marks negativeMarks difficulty imageUrl",
+              select: "questionText questionType options marks negativeMarks difficulty imageUrl imageUrls",
             },
           },
         }
@@ -1293,6 +1300,7 @@ export const getExamSession = async (sessionId, studentId) => {
               marks: childObj.marks ?? 1,
               negativeMarks: childObj.negativeMarks ?? 0,
               imageUrl: childObj.imageUrl || null,
+              ...(questionSourceType === "ai" ? { imageUrls: childObj.imageUrls || [] } : {}),
               sectionIndex: childObj.sectionIndex ?? questionObj.sectionIndex ?? null,
               studentAnswer: childAnswer?.answer ?? null,
               status: childAnswer?.status ?? "not_visited",
@@ -2110,10 +2118,10 @@ export const getExamResults = async (sessionId, studentId) => {
   const populateOptions = {
     test: "title description durationMinutes applicableFor questionBank aiQuestionBank paperSource",
     answers: {
-      select: "questionText questionType options correctAnswer explanation subject topic marks negativeMarks sectionIndex isParent passage parentQuestionId childQuestions connectedQuestions imageUrl",
+      select: "questionText questionType options correctAnswer explanation subject topic marks negativeMarks sectionIndex isParent passage parentQuestionId childQuestions connectedQuestions imageUrl imageUrls passageImageUrls",
       populate: {
         path: "childQuestions",
-        select: "questionText questionType options correctAnswer explanation marks negativeMarks imageUrl",
+        select: "questionText questionType options correctAnswer explanation marks negativeMarks imageUrl imageUrls",
       },
     },
   };
@@ -2323,6 +2331,7 @@ export const getExamResults = async (sessionId, studentId) => {
             marks: childObj.marks,
             negativeMarks: childObj.negativeMarks,
             imageUrl: childObj.imageUrl || null,
+            ...(questionSourceType === "ai" ? { imageUrls: childObj.imageUrls || [] } : {}),
           };
         })
         .filter(Boolean);

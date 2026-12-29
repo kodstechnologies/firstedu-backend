@@ -12,6 +12,34 @@ import {
   resolveMultiSubjectTopic,
 } from "./confirmedQuestionsLogger.service.js";
 import { normalizeCategoryIds } from "../utils/normalizeCategoryIds.js";
+import {
+  AI_PAPER_IMAGE_FOLDER,
+  MAX_AI_IMAGES_PER_TARGET,
+  normalizeAiOptions,
+  optionImageFields,
+  preserveOptionImages,
+  questionImageFields,
+  readImageList,
+  toImageList,
+} from "../utils/aiQuestionImages.js";
+import {
+  deleteFileFromCloudinary,
+  uploadImageToCloudinary,
+} from "../utils/s3Upload.js";
+
+const text = (value) => (value == null ? "" : String(value).trim());
+
+const tagFieldsFrom = (q = {}, fallback = {}) => {
+  const ownTags = q.chapterId != null || q.subtopic != null;
+  const source = ownTags ? {} : fallback;
+  return {
+    chapterId: text(q.chapterId || source.chapterId),
+    subtopic: text(q.subtopic ?? source.subtopic),
+  };
+};
+
+const passageImagesFrom = (q = {}) =>
+  toImageList(q.passageImageUrls).slice(0, MAX_AI_IMAGES_PER_TARGET);
 
 const getSectionIndexByCount = (sectionConfigs = [], questionIndex = 0) => {
   let cursor = 0;
@@ -354,6 +382,8 @@ export const createAiQuestionBankWithQuestions = async (data, createdBy) => {
           contentType: s.contentType === "image" ? "image" : "text",
         })),
         aiProvider: data.aiProvider || "gemini",
+        examType: text(data.examType),
+        examPaper: text(data.examPaper),
         generationTopic: generationTopic || data.generationTopic || null,
         // Answerable MCQs: connected children count individually (not the parent row).
         questionCount: questionsInput.reduce((n, q) => {
@@ -401,6 +431,8 @@ export const createAiQuestionBankWithQuestions = async (data, createdBy) => {
           firstSub?.topic ||
           firstSub?.chapter ||
           undefined,
+        chapterId: text(q.chapterId || firstSub?.chapterId),
+        subtopic: text(q.subtopic || firstSub?.subtopic),
         difficulty,
         tags: q.tags,
         aiBatchNumber: q.aiBatchNumber ?? null,
@@ -435,6 +467,8 @@ export const createAiQuestionBankWithQuestions = async (data, createdBy) => {
               questionType: "connected",
               isParent: true,
               passage: passageText,
+              passageImageUrls: passageImagesFrom(q),
+              ...questionImageFields(readImageList(q)),
               marks: connectedTotals.marks,
               negativeMarks: connectedTotals.negativeMarks,
               options: [],
@@ -454,10 +488,12 @@ export const createAiQuestionBankWithQuestions = async (data, createdBy) => {
                 ...baseFields,
                 subject: sub.subject || baseFields.subject,
                 topic: sub.topic || sub.chapter || baseFields.topic,
+                ...tagFieldsFrom(sub, baseFields),
+                ...questionImageFields(readImageList(sub)),
                 sectionIndex: sub.sectionIndex ?? baseFields.sectionIndex,
                 questionText: sub.questionText,
                 questionType: sub.questionType,
-                options: sub.options,
+                options: normalizeAiOptions(sub.options),
                 correctAnswer: sub.correctAnswer,
                 explanation: sub.explanation,
                 marks,
@@ -489,12 +525,13 @@ export const createAiQuestionBankWithQuestions = async (data, createdBy) => {
             ...baseFields,
             questionText: q.questionText,
             questionType: q.questionType || "single",
-            options: q.options,
+            options: normalizeAiOptions(q.options),
             correctAnswer: q.correctAnswer,
             explanation: q.explanation,
             marks: q.marks ?? 1,
             negativeMarks: questionNegativeMarks,
-            imageUrl: q.imageUrl || null,
+            ...questionImageFields(readImageList(q)),
+            passageImageUrls: flatPassage ? passageImagesFrom(q) : [],
             // Keep singleton VA source text when FE sends passage separately
             // (all exams — prevents orphan "the author/passage" stems).
             ...(flatPassage ? { passage: flatPassage } : {}),
@@ -647,7 +684,7 @@ export const updateAiQuestion = async (id, updateData) => {
           (updateData.passage && String(updateData.passage).trim()) ||
           existingQuestion.passage;
       }
-      ["difficulty", "imageUrl"].forEach((key) => {
+      ["difficulty"].forEach((key) => {
         if (Object.prototype.hasOwnProperty.call(updateData, key)) {
           partialParentUpdate[key] = updateData[key];
         }
@@ -713,9 +750,6 @@ export const updateAiQuestion = async (id, updateData) => {
       passage: passageText,
       difficulty: updateData.difficulty ?? existingQuestion.difficulty,
     };
-    if (Object.prototype.hasOwnProperty.call(updateData, "imageUrl")) {
-      parentUpdate.imageUrl = updateData.imageUrl;
-    }
 
     const existingChildIds = (existingQuestion.childQuestions || []).map(
       (child) => child?._id?.toString?.() || child?.toString?.()
@@ -727,16 +761,18 @@ export const updateAiQuestion = async (id, updateData) => {
     for (const sub of subs) {
       const { marks, negativeMarks } = normalizeSubQuestionScoring(sub);
       const subIdStr = sub._id ? String(sub._id) : sub.id ? String(sub.id) : null;
+      const existingChild = (existingQuestion.childQuestions || []).find(
+        (child) => subIdStr && String(child?._id) === subIdStr
+      );
       const subData = {
         questionText: sub.questionText,
         questionType: sub.questionType,
-        options: sub.options,
+        options: preserveOptionImages(sub.options, existingChild?.options),
         correctAnswer: sub.correctAnswer,
         explanation: sub.explanation,
         difficulty: parentUpdate.difficulty,
         marks,
         negativeMarks,
-        imageUrl: sub.imageUrl || null,
       };
 
       if (subIdStr && existingChildIdSet.has(subIdStr)) {
@@ -748,6 +784,9 @@ export const updateAiQuestion = async (id, updateData) => {
           ...subData,
           aiQuestionBank: existingQuestion.aiQuestionBank,
           sectionIndex: existingQuestion.sectionIndex,
+          subject: sub.subject || existingQuestion.subject,
+          topic: sub.topic || sub.chapter || existingQuestion.topic,
+          ...tagFieldsFrom(sub, existingQuestion),
           orderInBank: existingQuestion.orderInBank,
           createdBy: existingQuestion.createdBy,
           parentQuestionId: existingQuestion._id,
@@ -781,7 +820,7 @@ export const updateAiQuestion = async (id, updateData) => {
       { new: true }
     ).populate(
       "childQuestions",
-      "questionText questionType options correctAnswer explanation marks negativeMarks imageUrl"
+      "questionText questionType options correctAnswer explanation marks negativeMarks imageUrl imageUrls passageImageUrls subject topic chapterId subtopic sectionIndex"
     );
 
     return updatedParent;
@@ -804,22 +843,15 @@ export const updateAiQuestion = async (id, updateData) => {
   if (existingQuestion.parentQuestionId && !existingQuestion.isParent) {
     delete questionUpdatePayload.paragraph;
   }
-  // FE may send imageUrl: null on text options / question — normalize before save.
-  if (Object.prototype.hasOwnProperty.call(questionUpdatePayload, "imageUrl")) {
-    const img = questionUpdatePayload.imageUrl;
-    questionUpdatePayload.imageUrl = img && String(img).trim() ? img : null;
-  }
+  // Images and tags are owned by their dedicated endpoints; content edits keep them.
+  ["imageUrl", "imageUrls", "passageImageUrls", "chapterId", "subtopic", "_id", "id"].forEach(
+    (key) => delete questionUpdatePayload[key]
+  );
   if (Array.isArray(questionUpdatePayload.options)) {
-    questionUpdatePayload.options = questionUpdatePayload.options.map((opt) => {
-      if (!opt || typeof opt !== "object") return opt;
-      const next = {
-        text: opt.text != null ? String(opt.text) : "",
-        isCorrect: Boolean(opt.isCorrect),
-      };
-      const optImg = opt.imageUrl && String(opt.imageUrl).trim();
-      if (optImg) next.imageUrl = optImg;
-      return next;
-    });
+    questionUpdatePayload.options = preserveOptionImages(
+      questionUpdatePayload.options,
+      existingQuestion.options
+    );
     // Keep correctAnswer in sync with isCorrect flags (edit form can drift).
     const qType =
       questionUpdatePayload.questionType || existingQuestion.questionType;
@@ -881,7 +913,181 @@ export const updateAiQuestion = async (id, updateData) => {
   return updatedQuestion;
 };
 
+const findEditableAiQuestion = async (id) => {
+  if (!mongoose.Types.ObjectId.isValid(id)) {
+    throw new ApiError(400, "Invalid AI question id");
+  }
+  const question = await AiQuestion.findById(id).lean();
+  if (!question) throw new ApiError(404, "AI question not found");
+  await assertAiBankNotInUse(question.aiQuestionBank, "edit");
+  return question;
+};
+
+export const updateAiQuestionTags = async (id, { chapter, chapterId, subtopic }) => {
+  await findEditableAiQuestion(id);
+  return AiQuestion.findByIdAndUpdate(
+    id,
+    {
+      $set: {
+        topic: text(chapter),
+        chapterId: text(chapterId),
+        subtopic: text(subtopic),
+      },
+    },
+    { new: true }
+  ).lean();
+};
+
+const IMAGE_EXT_BY_MIME = {
+  "image/jpeg": "jpg",
+  "image/jpg": "jpg",
+  "image/png": "png",
+  "image/webp": "webp",
+};
+
+/**
+ * Replace image lists for one AI question. Only image fields are written.
+ * `manifest` lists the existing URLs to keep per target; new files are
+ * appended using field names question, passage, and option_<index>.
+ */
+export const updateAiQuestionImages = async (id, manifest = {}, files = []) => {
+  const question = await findEditableAiQuestion(id);
+  const filesByField = new Map();
+  for (const file of files || []) {
+    if (!IMAGE_EXT_BY_MIME[file.mimetype]) {
+      throw new ApiError(400, "Only JPG, PNG, and WebP images are allowed");
+    }
+    const list = filesByField.get(file.fieldname) || [];
+    list.push(file);
+    filesByField.set(file.fieldname, list);
+  }
+
+  const allowedFields = new Set();
+  const targets = [];
+  const addTarget = (field, current, keep) => {
+    allowedFields.add(field);
+    const kept = toImageList(keep);
+    if (kept.some((url) => !current.includes(url))) {
+      throw new ApiError(400, "Unknown image in the keep list");
+    }
+    const uploads = filesByField.get(field) || [];
+    if (kept.length + uploads.length > MAX_AI_IMAGES_PER_TARGET) {
+      throw new ApiError(
+        400,
+        `At most ${MAX_AI_IMAGES_PER_TARGET} images are allowed per target`
+      );
+    }
+    const target = { field, current, kept, uploads, result: kept };
+    targets.push(target);
+    return target;
+  };
+
+  const isParent = question.isParent || question.questionType === "connected";
+  let questionTarget = null;
+  if (manifest.question !== undefined) {
+    if (isParent) {
+      throw new ApiError(400, "Use passage images for a connected passage");
+    }
+    questionTarget = addTarget("question", readImageList(question), manifest.question);
+  }
+
+  let passageOwner = null;
+  let passageTarget = null;
+  if (manifest.passage !== undefined) {
+    passageOwner = question.parentQuestionId
+      ? await AiQuestion.findById(question.parentQuestionId).lean()
+      : question;
+    if (!passageOwner || !text(passageOwner.passage)) {
+      throw new ApiError(400, "This question has no passage");
+    }
+    passageTarget = addTarget(
+      "passage",
+      toImageList(passageOwner.passageImageUrls),
+      manifest.passage
+    );
+  }
+
+  const optionTargets = new Map();
+  for (const entry of manifest.options || []) {
+    const option = question.options?.[entry.index];
+    if (!option) throw new ApiError(400, `Option ${entry.index + 1} does not exist`);
+    if (optionTargets.has(entry.index)) {
+      throw new ApiError(400, "Duplicate option image target");
+    }
+    optionTargets.set(
+      entry.index,
+      addTarget(`option_${entry.index}`, readImageList(option), entry.keep)
+    );
+  }
+
+  for (const field of filesByField.keys()) {
+    if (!allowedFields.has(field)) {
+      throw new ApiError(400, `Unexpected image field: ${field}`);
+    }
+  }
+
+  const uploaded = [];
+  try {
+    for (const target of targets) {
+      const urls = await Promise.all(
+        target.uploads.map(async (file) => {
+          const url = await uploadImageToCloudinary(
+            file.buffer,
+            `ai-paper.${IMAGE_EXT_BY_MIME[file.mimetype]}`,
+            AI_PAPER_IMAGE_FOLDER,
+            file.mimetype
+          );
+          uploaded.push(url);
+          return url;
+        })
+      );
+      target.result = [...target.kept, ...urls];
+    }
+
+    const set = {};
+    if (questionTarget) Object.assign(set, questionImageFields(questionTarget.result));
+    if (passageTarget && String(passageOwner._id) === String(question._id)) {
+      set.passageImageUrls = passageTarget.result;
+    }
+    if (optionTargets.size) {
+      set.options = question.options.map((option, index) => {
+        const target = optionTargets.get(index);
+        if (!target) return option;
+        const { imageUrl: _legacy, imageUrls: _many, ...rest } = option;
+        return { ...rest, ...optionImageFields(target.result) };
+      });
+    }
+
+    if (Object.keys(set).length) {
+      await AiQuestion.updateOne({ _id: question._id }, { $set: set });
+    }
+    if (passageTarget && String(passageOwner._id) !== String(question._id)) {
+      await AiQuestion.updateOne(
+        { _id: passageOwner._id },
+        { $set: { passageImageUrls: passageTarget.result } }
+      );
+    }
+  } catch (error) {
+    await Promise.all(uploaded.map((url) => deleteFileFromCloudinary(url).catch(() => {})));
+    throw error;
+  }
+
+  const removed = targets.flatMap((t) => t.current.filter((url) => !t.kept.includes(url)));
+  removed
+    .filter((url) => url.includes(`/${AI_PAPER_IMAGE_FOLDER}/`))
+    .forEach((url) => deleteFileFromCloudinary(url).catch(() => {}));
+
+  const updated = await AiQuestion.findById(question._id).lean();
+  return {
+    ...updated,
+    passageImageUrls: passageTarget ? passageTarget.result : updated.passageImageUrls,
+    sourceType: "ai",
+  };
+};
+
 export default {
+  updateAiQuestionTags,
+  updateAiQuestionImages,
   createAiQuestionBankWithQuestions,
   getAiQuestionBanks,
   getAiQuestionBankById,

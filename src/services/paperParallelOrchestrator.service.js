@@ -24,6 +24,12 @@ import {
   isNearDuplicateOfAny,
 } from "../utils/paperQuestionDedupe.js";
 import {
+  chapterKey,
+  chapterTargets as buildChapterTargets,
+  createRng,
+  shufflePaperQuestions,
+} from "../utils/paperRandomization.js";
+import {
   isProviderCreditsExhausted,
   isOpenAiAuthError,
   openAiAuthError,
@@ -74,7 +80,7 @@ export const mapPool = async (items, concurrency, fn) => {
 };
 
 const getSolverModel = () =>
-  String(process.env.PAPER_SOLVER_MODEL || "o3").trim() || "o3";
+  String(process.env.PAPER_SOLVER_MODEL || "gpt-6.2-sol").trim() || "gpt-6.2-sol";
 const getSolverEffort = () =>
   String(process.env.PAPER_SOLVER_REASONING_EFFORT || "high")
     .trim()
@@ -1249,51 +1255,151 @@ export const runParallelPaperPipeline = async ({
     // First resume (resumeCount becomes 1 when queued): re-verify failed stems once.
     // Later resumes: generate NEW unique stems only (same subject/topic).
     const allowReverify = Number(config?._resumeCount || 0) <= 1;
+  const rng = createRng((Number(plan.seed) || 1) ^ 0x2545f491);
+  const keyOf = (entry = {}) =>
+    chapterKey({
+      subject: normalizeSubject(entry.subject || entry._subject || ""),
+      topicId: entry.topicId || entry._topicId || "",
+      chapter: entry.chapter || entry._chapter || "",
+    });
+  const itemKey = (it) =>
+    keyOf({
+      subject: it?.subject || it?.locked?._subject,
+      topicId: it?.topicId || it?.locked?._topicId,
+      chapter: it?.chapter || it?.locked?._chapter,
+    });
+
+  const targets = buildChapterTargets(
+    seats.map((s) => ({ ...s.slot, subject: normalizeSubject(s.slot?.subject || "") }))
+  );
+  const plannedByChapter = new Map();
+  for (const s of seats) {
+    const k = keyOf(s.slot);
+    if (!plannedByChapter.has(k)) plannedByChapter.set(k, []);
+    plannedByChapter.get(k).push(s);
+  }
+  const fallbackByChapter = new Map();
+  for (const slot of plan.unusedSlots?.single || []) {
+    const k = keyOf(slot);
+    if (!plannedByChapter.has(k) && !fallbackByChapter.has(k)) fallbackByChapter.set(k, slot);
+  }
+
+  const withSubtopic = (slot, offset = 0) => {
+    const list = slot?.subtopics?.length ? slot.subtopics : slot?.hardArchetypes || [];
+    if (!list.length) return { ...slot };
+    const current = list.indexOf(slot.subtopic || slot.conceptSlot);
+    const next = list[(Math.max(current, 0) + offset) % list.length];
+    return {
+      ...slot,
+      subtopic: next,
+      conceptSlot: next,
+      hardArchetype: next,
+      concept_lock: true,
+    };
+  };
+
+  /** Rebuild a full slot for an item so replacements keep chapter metadata. */
+  const slotForItem = (it) => {
+    const planned = plannedByChapter.get(itemKey(it))?.[0]?.slot || fallbackByChapter.get(itemKey(it));
+    const subtopic = it?.locked?._subtopic || it?.raw?._subtopic || it?.subtopic || "";
+    return {
+      ...(planned || {}),
+      subject: it.subject || planned?.subject,
+      topicId: it.topicId || planned?.topicId || "",
+      chapter: it.chapter || planned?.chapter || "",
+      conceptSlot: it.conceptSlot || planned?.conceptSlot || "",
+      hardArchetype: it.conceptSlot || planned?.hardArchetype || "",
+      subtopic: subtopic || planned?.subtopic || "",
+    };
+  };
+
+  const countByChapter = (items) => {
+    const counts = new Map();
+    for (const it of items) {
+      if (!it) continue;
+      const k = itemKey(it);
+      counts.set(k, (counts.get(k) || 0) + 1);
+    }
+    return counts;
+  };
+
+  const deficitAttempts = new Map();
+  /** Pick the planned chapter furthest below its target. */
+  const pickDeficitSeat = (items, { subject = null, exclude = null } = {}) => {
+    const counts = countByChapter(items);
+    const subjectCounts = new Map();
+    const subjectTargets = new Map();
+    for (const [k, list] of plannedByChapter) {
+      const subj = normalizeSubject(list[0].slot?.subject || "");
+      subjectTargets.set(subj, (subjectTargets.get(subj) || 0) + (targets[k] || 0));
+      subjectCounts.set(subj, (subjectCounts.get(subj) || 0) + (counts.get(k) || 0));
+    }
+    let best = null;
+    for (const [k, list] of plannedByChapter) {
+      if (k === exclude) continue;
+      const subj = normalizeSubject(list[0].slot?.subject || "");
+      if (subject && subj !== subject) continue;
+      const deficit = (targets[k] || 0) - (counts.get(k) || 0);
+      const subjectDeficit = subjectTargets.get(subj) - subjectCounts.get(subj);
+      const score =
+        (subjectDeficit > 0 ? 1000 : 0) +
+        deficit * 10 -
+        (deficitAttempts.get(k) || 0) * 4 +
+        rng();
+      if (!best || score > best.score) best = { k, list, score };
+    }
+    if (!best) return null;
+    const tries = deficitAttempts.get(best.k) || 0;
+    deficitAttempts.set(best.k, tries + 1);
+    const base = best.list[(counts.get(best.k) || 0) % best.list.length];
+    return {
+      type: base.type,
+      slot: withSubtopic(base.slot, tries + 1),
+      seatMode: "standalone",
+    };
+  };
+
   const preferredFromFailures = failedResume
     .map((it) => ({
       type: it.type || "single",
-      slot: {
-        subject: it.subject,
-        topicId: it.topicId,
-        chapter: it.chapter,
-        conceptSlot: it.conceptSlot || "",
-        hardArchetype: it.conceptSlot || "",
-      },
+      slot: slotForItem(it),
       retryItem: allowReverify && (it.locked || it.raw) ? it : null,
     }))
     .slice(0, needSeats);
 
-  const usedPreferredKeys = new Set();
-  const seatKey = (s) =>
-    `${s.type}|${normalizeSubject(s.slot?.subject)}|${s.slot?.topicId || ""}`;
-
   let seatQueue = [];
-  if (preferredFromFailures.length > 0) {
-    for (const pref of preferredFromFailures) {
-      seatQueue.push(pref);
-      usedPreferredKeys.add(seatKey(pref));
+  if (keptBySeq.size > 0 || preferredFromFailures.length > 0) {
+    // Resume: fill only the chapters still short of their planned share.
+    const remaining = new Map(Object.entries(targets));
+    for (const it of keptBySeq.values()) {
+      const k = itemKey(it);
+      remaining.set(k, (remaining.get(k) || 0) - 1);
     }
-    // Fill remaining need from the original plan seats
+    for (const pref of preferredFromFailures) {
+      const k = keyOf(pref.slot);
+      if ((remaining.get(k) || 0) <= 0) continue;
+      remaining.set(k, remaining.get(k) - 1);
+      seatQueue.push(pref);
+    }
     for (const s of seats) {
       if (seatQueue.length >= needSeats) break;
-      const k = seatKey(s);
-      if (usedPreferredKeys.has(k)) {
-        usedPreferredKeys.delete(k);
-        continue;
-      }
-      seatQueue.push(s);
+      const k = keyOf(s.slot);
+      if ((remaining.get(k) || 0) <= 0) continue;
+      remaining.set(k, remaining.get(k) - 1);
+      seatQueue.push({ ...s });
     }
     while (seatQueue.length < needSeats && seats.length > 0) {
-      seatQueue.push(seats[seatQueue.length % seats.length]);
+      const seat = pickDeficitSeat([
+        ...keptBySeq.values(),
+        ...seatQueue.map((s) => s.slot),
+      ]);
+      if (!seat) break;
+      seatQueue.push(seat);
     }
     seatQueue = seatQueue.slice(0, needSeats);
   } else {
     seatQueue = seats.slice(0, needSeats);
   }
-
-  const unusedPool = types.flatMap((t) =>
-    (plan.unusedSlots?.[t] || []).map((slot) => ({ type: t, slot }))
-  );
 
   const makeItem = (type, slot, seqNum, attempt = 1) => ({
     seq: seqNum,
@@ -1302,6 +1408,7 @@ export const runParallelPaperPipeline = async ({
     topicId: slot.topicId || "",
     chapter: slot.chapter || "",
     conceptSlot: slot.conceptSlot || slot.hardArchetype || "",
+    subtopic: slot.subtopic || "",
     stage: "queued",
     attempt,
   });
@@ -1506,7 +1613,6 @@ export const runParallelPaperPipeline = async ({
 
   let working = [];
   let preVerified = [];
-  let unusedCursor = 0;
   const o3CtxEarly = {
     pipelineLog,
     recordUsage,
@@ -1524,7 +1630,7 @@ export const runParallelPaperPipeline = async ({
         throw prior.error;
       }
       const jobStatus = String(getGenerationJob(jobId)?.status || "").toLowerCase();
-      if (jobStatus === "failed" || jobStatus === "cancelled") {
+      if (jobStatus === "failed" || jobStatus === "cancelled" || jobStatus === "discarded") {
         throw (
           prior?.error ||
           providerCreditsError(new Error(`job_${jobStatus || "aborted"}`), "gemini")
@@ -1912,22 +2018,8 @@ export const runParallelPaperPipeline = async ({
     schemaFills < schemaFillMax
   ) {
     schemaFills += 1;
-    let seat;
-    if (unusedPool.length > 0 && unusedCursor < unusedPool.length) {
-      seat = { ...unusedPool[unusedCursor++], seatMode: "standalone" };
-    } else if (unusedPool.length > 0) {
-      seat = {
-        ...unusedPool[(unusedCursor++) % unusedPool.length],
-        seatMode: "standalone",
-      };
-    } else if (seats.length > 0) {
-      seat = {
-        ...seats[schemaFills % seats.length],
-        seatMode: "standalone",
-      };
-    } else {
-      break;
-    }
+    const seat = pickDeficitSeat([...keptBySeq.values(), ...preVerified, ...working]);
+    if (!seat) break;
     const item = await generateOne(seat, seq++, schemaFills + 1, exclude);
     if (item?.locked && item.stage === "generated_ok") {
       working.push(item);
@@ -1986,12 +2078,7 @@ export const runParallelPaperPipeline = async ({
       ).trim();
       pendingSeats.push({
         type: res.item.type,
-        slot: {
-          subject: res.item.subject,
-          topicId: res.item.topicId,
-          chapter: res.item.chapter,
-          conceptSlot: res.item.conceptSlot,
-        },
+        slot: slotForItem(res.item),
         lockedPassage: failedPassage,
         connectedGroup:
           res.item.locked?._connectedGroup || res.item.raw?._connectedGroup || "",
@@ -2026,12 +2113,7 @@ export const runParallelPaperPipeline = async ({
       ).trim();
       pendingSeats.push({
         type: it.type,
-        slot: {
-          subject: it.subject,
-          topicId: it.topicId,
-          chapter: it.chapter,
-          conceptSlot: it.conceptSlot,
-        },
+        slot: slotForItem(it),
         lockedPassage: failedPassage,
         connectedGroup:
           it.locked?._connectedGroup || it.raw?._connectedGroup || "",
@@ -2064,7 +2146,7 @@ export const runParallelPaperPipeline = async ({
     if (!jobId) return false;
     const j = getGenerationJob(jobId);
     const status = String(j?.status || "").toLowerCase();
-    return status === "cancelled" || status === "failed" || status === "paused";
+    return status === "cancelled" || status === "discarded" || status === "failed" || status === "paused";
   };
 
   while (
@@ -2076,18 +2158,27 @@ export const runParallelPaperPipeline = async ({
     let seatEntry = pendingSeats.shift();
     let seat;
     if (seatEntry) {
-      // If this specific topic slot has failed repeatedly (>= 3 times), swap with an alternate unused slot in same subject if available
+      // After repeated failures, move to the same-subject chapter furthest below target.
       if (seatEntry.failedCount >= 3) {
-        const altIndex = unusedPool.findIndex(
-          (u) =>
-            u.type === seatEntry.type &&
-            normalizeSubject(u.slot.subject) ===
-              normalizeSubject(seatEntry.slot.subject)
+        const subject = normalizeSubject(seatEntry.slot.subject || "");
+        const current = keyOf(seatEntry.slot);
+        let alt = pickDeficitSeat(
+          [...keptBySeq.values(), ...working, ...pendingSeats.map((p) => p.slot)],
+          { subject, exclude: current }
         );
-        if (altIndex >= 0) {
-          const [alt] = unusedPool.splice(altIndex, 1);
+        if (!alt) {
+          const spare = [...fallbackByChapter.entries()].find(
+            ([k, slot]) => k !== current && normalizeSubject(slot.subject || "") === subject
+          );
+          if (spare) {
+            fallbackByChapter.delete(spare[0]);
+            alt = { slot: withSubtopic(spare[1]) };
+          }
+        }
+        if (alt) {
           seat = {
-            ...alt,
+            type: seatEntry.type,
+            slot: { ...alt.slot, questionType: seatEntry.type },
             lockedPassage: seatEntry.lockedPassage || "",
             connectedGroup: seatEntry.connectedGroup || "",
             seatMode: seatEntry.seatMode || "standalone",
@@ -2116,20 +2207,9 @@ export const runParallelPaperPipeline = async ({
           seatMode: seatEntry.seatMode || "standalone",
         };
       }
-    } else if (unusedPool.length > 0 && unusedCursor < unusedPool.length) {
-      seat = { ...unusedPool[unusedCursor++], seatMode: "standalone" };
-    } else if (unusedPool.length > 0) {
-      seat = {
-        ...unusedPool[(unusedCursor++) % unusedPool.length],
-        seatMode: "standalone",
-      };
-    } else if (seats.length > 0) {
-      seat = {
-        ...seats[replaceAttempts % seats.length],
-        seatMode: "standalone",
-      };
     } else {
-      break;
+      seat = pickDeficitSeat([...keptBySeq.values(), ...working]);
+      if (!seat) break;
     }
 
     const currentCount = getUniqueCount();
@@ -2214,7 +2294,10 @@ export const runParallelPaperPipeline = async ({
   const allLocked = finalItems
     .map((it) => it.locked)
     .filter(Boolean);
-  const uniqueFinal = dedupePaperQuestionsByStem(allLocked).slice(0, expectedTotal);
+  const dedupedFinal = dedupePaperQuestionsByStem(allLocked).slice(0, expectedTotal);
+  const uniqueFinal = plan.seed
+    ? shufflePaperQuestions(dedupedFinal, plan.seed, plan.subjects || [])
+    : dedupedFinal;
 
   const byType = { single: [], multiple: [], integer: [], match: [] };
   for (const q of uniqueFinal) {

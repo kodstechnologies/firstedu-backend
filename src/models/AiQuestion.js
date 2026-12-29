@@ -5,6 +5,7 @@ const optionSchema = new mongoose.Schema({
   isCorrect: { type: Boolean, default: false },
   // Only store when present — avoid imageUrl: null noise on every text option.
   imageUrl: { type: String, trim: true },
+  imageUrls: { type: [{ type: String, trim: true }], default: undefined },
 });
 
 const connectedSubQuestionSchema = new mongoose.Schema(
@@ -32,6 +33,8 @@ const aiQuestionSchema = new mongoose.Schema(
   {
     questionText: { type: String, required: true, trim: true },
     imageUrl: { type: String, trim: true, default: null },
+    imageUrls: { type: [{ type: String, trim: true }], default: [] },
+    passageImageUrls: { type: [{ type: String, trim: true }], default: [] },
     questionType: {
       type: String,
       enum: ["single", "multiple", "true_false", "connected", "integer"],
@@ -59,7 +62,12 @@ const aiQuestionSchema = new mongoose.Schema(
     },
     orderInBank: { type: Number, min: 0 },
     sectionIndex: { type: Number, min: 0, default: null },
+    /** Chapter tag shown to admins and used by exam analysis. */
     topic: { type: String, trim: true },
+    /** Syllabus topicId of the chapter. */
+    chapterId: { type: String, trim: true, default: "" },
+    /** Finer topic within the chapter. */
+    subtopic: { type: String, trim: true, default: "" },
     difficulty: {
       type: String,
       enum: ["easy", "medium", "hard"],

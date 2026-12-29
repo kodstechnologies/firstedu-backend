@@ -11,7 +11,7 @@
  *   MongoDB ai_paper_generation_jobs / ai_paper_generation_questions
  */
 
-import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "fs";
 import { join } from "path";
 import { AsyncLocalStorage } from "node:async_hooks";
 import AiPaperGenerationJob from "../models/AiPaperGenerationJob.js";
@@ -376,9 +376,12 @@ export const saveQuestionSnapshot = (jobId, item = {}) => {
   });
 };
 
+const discardMarker = (jobId) => join(jobDir(jobId), "discarded");
+const isDiscardedOnDisk = (jobId) => existsSync(discardMarker(jobId));
+
 /** Rolling full-paper draft. Temporary until the user confirms/saves the bank. */
 export const saveGeneratedPaperDraft = (jobId, questions = [], extra = {}) => {
-  if (!jobId) return;
+  if (!jobId || isDiscardedOnDisk(jobId)) return;
   bindPaperJob(jobId);
   const unique = dedupePaperQuestionsByStem(questions || []);
   writeJson(join(jobDir(jobId), "generated-paper.json"), {
@@ -396,7 +399,7 @@ export const saveGeneratedPaperDraft = (jobId, questions = [], extra = {}) => {
 };
 
 export const persistJobRecord = async (jobId, patch = {}) => {
-  if (!jobId) return;
+  if (!jobId || isDiscardedOnDisk(jobId)) return;
   try {
     const tokens = readTokenSummary(jobId);
     const status = patch.status != null ? String(patch.status) : undefined;
@@ -416,7 +419,7 @@ export const persistJobRecord = async (jobId, patch = {}) => {
       (Array.isArray(patch.failures) ? patch.failures.length : undefined);
 
     await AiPaperGenerationJob.findOneAndUpdate(
-      { jobId },
+      { jobId, status: { $ne: "discarded" } },
       {
         $set: {
           jobId,
@@ -443,7 +446,7 @@ export const persistJobRecord = async (jobId, patch = {}) => {
 };
 
 export const persistQuestionRecord = async (jobId, item = {}) => {
-  if (!jobId || item.seq == null) return;
+  if (!jobId || item.seq == null || isDiscardedOnDisk(jobId)) return;
   const tokens = summarizeCalls(item.tokenCalls || []);
   const locked = item.locked || item.raw || null;
   const stage = item.stage || "queued";
@@ -517,6 +520,34 @@ export const loadPersistedQuestions = async (jobId) => {
   } catch {
     return [];
   }
+};
+
+/** Mark a paper job discarded and drop its temporary generated questions. */
+export const discardPaperJobArtifacts = async (jobId) => {
+  if (!jobId) return;
+  try {
+    ensureDir(jobDir(jobId));
+    writeFileSync(discardMarker(jobId), new Date().toISOString(), "utf8");
+    rmSync(join(jobDir(jobId), "generated-paper.json"), { force: true });
+  } catch (err) {
+    console.warn("[paper-job] draft cleanup failed:", err?.message || err);
+  }
+  await AiPaperGenerationJob.updateOne(
+    { jobId },
+    {
+      $set: {
+        jobId,
+        generationId: jobId,
+        status: "discarded",
+        phase: "discarded",
+        message: "Paper discarded by user",
+        resumable: false,
+        completedQuestions: 0,
+      },
+    },
+    { upsert: true }
+  );
+  await AiPaperGenerationQuestion.deleteMany({ jobId });
 };
 
 export { summarizeCalls };

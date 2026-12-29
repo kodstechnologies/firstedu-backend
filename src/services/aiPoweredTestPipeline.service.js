@@ -50,10 +50,17 @@ import {
   getJeeAdvancedPhysicsTopics,
 } from "./jeeAdvancedPhysics.service.js";
 import {
-  allocateTopicsFromPool,
+  chapterWeight,
   describeAllocation,
   markAllocatedTopicsUsed,
 } from "./jeeAdvancedTopicAllocator.service.js";
+import {
+  chapterTargets,
+  createPaperSeed,
+  createRng,
+  distributeChapterSeats,
+  shuffleWith,
+} from "../utils/paperRandomization.js";
 import {
   createGenerationJob,
   updateGenerationJob,
@@ -69,6 +76,7 @@ import {
 import {
   appendPaperLog,
   bindPaperJob,
+  discardPaperJobArtifacts,
   extractGeminiUsage,
   getQuestionContext,
   persistJobRecord,
@@ -469,8 +477,8 @@ const getVerifyModel = () =>
   String(
     process.env.OPENAI_VERIFY_MODEL ||
       process.env.OPENAI_SOLVER_MODEL ||
-      "gpt-5.6-luna"
-  ).trim() || "gpt-5.6-luna";
+      "gpt-6-luna"
+  ).trim() || "gpt-6-luna";
 
 const getVerifyEffort = () => {
   const effort = String(
@@ -1181,7 +1189,15 @@ const sanitizeQuestion = (q) => ({
 });
 
 export const planPipelineSlots = (config = {}) => {
+  const seed = Number(config.seed) > 0 ? Number(config.seed) : createPaperSeed();
+  const rng = createRng(seed);
   const examType = String(config.examType || "").toLowerCase();
+  const weightExam = /jee[\s_]*adv/.test(examType) || !examType ? "jee_advanced" : examType;
+  const distribute = (pool, count) =>
+    distributeChapterSeats(pool, count, {
+      rng,
+      weightOf: (item) => chapterWeight(item, weightExam),
+    });
   const isJeeMain = examType === "jee_main" || /jee\s*main/i.test(examType);
 
   if (isJeeMain) {
@@ -1304,7 +1320,17 @@ export const planPipelineSlots = (config = {}) => {
 
   const toPoolItem = (subject, hit, topicId, index = 0) => {
     const id = hit?.topicId || topicId;
-    const archetypes = hit?.ncert?.hard_archetypes || [];
+    const cleanList = (list) =>
+      (Array.isArray(list) ? list : [])
+        .map((v) => String(typeof v === "string" ? v : v?.title || v?.name || "").trim())
+        .filter(Boolean);
+    const subtopics = cleanList(hit?.subtopics);
+    const ncertArchetypes = cleanList(hit?.ncert?.hard_archetypes);
+    const archetypes = ncertArchetypes.length
+      ? ncertArchetypes
+      : subtopics.length
+        ? subtopics
+        : cleanList(hit?.hardArchetypes);
     return {
       subject,
       topicId: id,
@@ -1312,11 +1338,19 @@ export const planPipelineSlots = (config = {}) => {
       conceptSlot: "",
       hardArchetype: "",
       hardArchetypes: archetypes,
-      hardSlotCount: archetypes.length || undefined,
+      subtopics: subtopics.length ? subtopics : archetypes,
+      subtopic: "",
+      hardSlotCount: ncertArchetypes.length || undefined,
       bannedEasy: (hit?.ncert?.banned_easy_templates || [])[0] || "",
       allowed: (hit?.ncert?.concepts || []).slice(0, 4),
-      relevance: hit?.scoring?.advanced_relevance || "",
-      weight: hit?.scoring?.weight,
+      relevance:
+        hit?.scoring?.advanced_relevance ||
+        hit?.relevance ||
+        hit?.scoring?.advancedRelevance ||
+        hit?.scoring?.relevance ||
+        hit?.scoring?.freqBand ||
+        "",
+      weight: hit?.scoring?.weight ?? hit?.weight,
       ncert: hit?.ncert || null,
       _poolIndex: index,
     };
@@ -1440,11 +1474,8 @@ export const planPipelineSlots = (config = {}) => {
     let picked = [];
     if (needPassageQ > 0 && passagePool.length > 0 && standalonePool.length > 0) {
       // Structure-aware allocation for subjects with explicit passage vs standalone topics (e.g. CAT VARC)
-      const passageTopics = [];
       const numP = passSpec.passageCount || Math.ceil(needPassageQ / Math.max(1, passSpec.questionsPerPassage || 4));
-      for (let p = 0; p < numP; p++) {
-        passageTopics.push(passagePool[p % passagePool.length]);
-      }
+      const passageTopics = distribute(passagePool, numP);
       for (let p = 0; p < numP; p++) {
         const top = passageTopics[p];
         const perP = passSpec.questionsPerPassage || 4;
@@ -1456,9 +1487,7 @@ export const planPipelineSlots = (config = {}) => {
           });
         }
       }
-      // Allocate standalone seats evenly across all standalone topics
-      for (let st = 0; st < needStandaloneQ; st++) {
-        const top = standalonePool[st % standalonePool.length];
+      for (const top of distribute(standalonePool, needStandaloneQ)) {
         picked.push({
           ...top,
           isPassageSlot: false,
@@ -1467,7 +1496,7 @@ export const planPipelineSlots = (config = {}) => {
       }
     } else {
       // Standard topic allocation for subjects without explicit topic segregation
-      const rawPicked = allocateTopicsFromPool(pool, need, { paper });
+      const rawPicked = distribute(pool, need);
       picked = rawPicked.map((top, idx) => ({
         ...top,
         isPassageSlot: idx < needPassageQ,
@@ -1530,53 +1559,33 @@ export const planPipelineSlots = (config = {}) => {
   }
 
   const slots = { single: [], multiple: [] };
-  const usedTopicKeys = new Set();
-  const scoreTopicForType = (topic, type) => {
-    const archetypes = topic?.hardArchetypes || topic?.ncert?.hard_archetypes || [];
-    const n = archetypes.length;
-    if (type === "multiple") return n * 2 + 2;
-    return 4 + Math.min(n, 4);
-  };
   const conceptRotationByTopic = new Map();
-  const pickPreferredConcept = (topic, type) => {
-    const archetypes =
-      topic?.hardArchetypes ||
-      topic?.ncert?.hard_archetypes ||
-      topic?.subtopics ||
-      [];
-    if (!archetypes.length) return "";
-    const key = `${topic.subject || ""}:${topic.topicId || ""}`;
-    const usedCount = conceptRotationByTopic.get(key) || 0;
-    conceptRotationByTopic.set(key, usedCount + 1);
-
-    // Rotate through distinct concepts/subtopics so multiple seats in the same chapter do NOT get the exact same archetype
-    return String(archetypes[usedCount % archetypes.length] || "").trim();
+  const nextConcept = (topic, kind, list) => {
+    if (!list?.length) return "";
+    const key = `${kind}:${topic.subject || ""}:${topic.topicId || ""}`;
+    if (!conceptRotationByTopic.has(key)) {
+      conceptRotationByTopic.set(key, { order: shuffleWith(list, rng), used: 0 });
+    }
+    const rotation = conceptRotationByTopic.get(key);
+    const value = rotation.order[rotation.used % rotation.order.length];
+    rotation.used += 1;
+    return String(value || "").trim();
   };
-  const takeBestTopic = (subject, type, index) => {
-    const pool = (allocated[subject]?.length
-      ? allocated[subject]
-      : pools[subject]?.length
-        ? pools[subject]
-        : topicPool
-    ).filter(Boolean);
-    let best = null;
-    let bestScore = -Infinity;
-    for (const topic of pool) {
-      const key = `${subject}:${topic.topicId}`;
-      if (usedTopicKeys.has(key) && pool.some((t) => !usedTopicKeys.has(`${subject}:${t.topicId}`))) {
-        continue;
-      }
-      const score = scoreTopicForType(topic, type);
-      if (score > bestScore) {
-        bestScore = score;
-        best = topic;
-      }
-    }
-    if (!best) {
-      return pickTopic(subject, index);
-    }
-    usedTopicKeys.add(`${subject}:${best.topicId}`);
-    return best;
+  const pickPreferredConcept = (topic) =>
+    nextConcept(
+      topic,
+      "concept",
+      topic?.hardArchetypes?.length ? topic.hardArchetypes : topic?.subtopics
+    );
+  const pickSubtopic = (topic, preferred) => {
+    const subtopics = topic?.subtopics || [];
+    if (!subtopics.length) return "";
+    if (subtopics.includes(preferred)) return preferred;
+    return nextConcept(topic, "subtopic", subtopics);
+  };
+  const takeFallbackTopic = (subject, index) => {
+    const pool = (pools[subject]?.length ? pools[subject] : topicPool).filter(Boolean);
+    return distribute(pool, 1)[0] || pickTopic(subject, index);
   };
 
   const examTypeNorm = String(config.examType || "").toLowerCase();
@@ -1588,10 +1597,11 @@ export const planPipelineSlots = (config = {}) => {
       fallbackType: typeQueue[i] || "single",
     });
     // Prefer planned seat topic to keep passage and standalone allocations intact
-    const topic = allocated[seat.subject]?.[seat.index] || takeBestTopic(seat.subject, type, seat.index);
-    const preferred = pickPreferredConcept(topic, type);
+    const topic = allocated[seat.subject]?.[seat.index] || takeFallbackTopic(seat.subject, seat.index);
+    const preferred = pickPreferredConcept(topic);
     slots[type].push({
       ...topic,
+      subtopic: pickSubtopic(topic, preferred),
       subject: seat.subject,
       questionType: type,
       difficulty: "hard",
@@ -1614,6 +1624,10 @@ export const planPipelineSlots = (config = {}) => {
 
   return {
     examType: config.examType || "competitive",
+    seed,
+    chapterTargets: Object.entries(
+      chapterTargets([...slots.single, ...slots.multiple])
+    ).map(([key, count]) => ({ key, count })),
     paper,
     subjects,
     totalQuestions,
@@ -1861,6 +1875,7 @@ ${schema}`;
         _conceptSlot: chosenSlot,
         _chapter: slot.chapter || q.chapter || "",
         _topicId: slot.topicId || "",
+        _subtopic: slot.subtopic || "",
         _subject: slot.subject || subj,
         _hardArchetype: lockedSlot || chosenSlot || slot.hardArchetype || "",
         _insight: insight,
@@ -2094,6 +2109,7 @@ ${schema}`;
       _conceptSlot: chosenSlot,
       _chapter: slot.chapter || q.chapter || "",
       _topicId: slot.topicId || "",
+      _subtopic: slot.subtopic || "",
       _subject: slot.subject || subj,
       _hardArchetype: lockedSlot || chosenSlot || slot.hardArchetype || "",
       _insight: insight,
@@ -2711,6 +2727,9 @@ const toUiQuestion = (q, config = {}) => {
     topic: q._chapter || q.chapter || q.topic || "",
     chapter: q._chapter || q.chapter || "",
     topicId: q._topicId || q.topicId || "",
+    chapterId: q._topicId || q.topicId || "",
+    subtopic: q._subtopic || q.subtopic || "",
+    _subtopic: q._subtopic || q.subtopic || "",
     passage,
     passageText: passage,
     _connectedGroup: q._connectedGroup || null,
@@ -3292,7 +3311,7 @@ const runJobLoop = async (jobId, config, { resume = false } = {}) => {
   if (runningJobs.has(jobId)) return getGenerationJob(jobId);
   const current = getGenerationJob(jobId);
   const currentStatus = String(current?.status || "").toLowerCase();
-  if (currentStatus === "cancelled") {
+  if (currentStatus === "cancelled" || currentStatus === "discarded") {
     return current;
   }
   if (
@@ -3327,7 +3346,7 @@ const runJobLoop = async (jobId, config, { resume = false } = {}) => {
       getGenerationJob(jobId)?.status || ""
     ).toLowerCase();
     // Credits abort may have already marked the job failed mid-flight.
-    if (afterStatus === "cancelled" || afterStatus === "failed") {
+    if (afterStatus === "cancelled" || afterStatus === "discarded" || afterStatus === "failed") {
       return getGenerationJob(jobId);
     }
     const tokens = readTokenSummary(jobId);
@@ -3543,6 +3562,9 @@ export const resumeAdvancedPaperJob = (jobId) => {
     throw new ApiError(404, "Generation job not found");
   }
   const status = String(job.status || "").toLowerCase();
+  if (status === "discarded") {
+    throw new ApiError(410, "This paper was discarded and cannot be resumed");
+  }
   const completedCount =
     Number(job.completedQuestions) ||
     Number(job.counts?.total) ||
@@ -3612,7 +3634,25 @@ export const cancelAdvancedPaperJob = (jobId) => {
   return updated;
 };
 
+export const discardAdvancedPaperJob = async (jobId) => {
+  runningJobs.delete(jobId);
+  updateGenerationJob(jobId, {
+    status: "discarded",
+    phase: "discarded",
+    message: "Paper discarded by user",
+    error: "",
+    resumable: false,
+    questions: [],
+    items: [],
+    failures: [],
+    completedQuestions: 0,
+  });
+  await discardPaperJobArtifacts(jobId);
+  return { jobId, status: "discarded" };
+};
+
 export default {
+  discardAdvancedPaperJob,
   planPipelineSlots,
   generatePipelineQuestions,
   dualLockPipelineQuestions,
