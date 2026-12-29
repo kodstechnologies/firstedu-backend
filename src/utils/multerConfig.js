@@ -160,76 +160,8 @@ export const uploadLiveCompetitionContent = multer({
 });
 
 
-// Course: image = cover/thumbnail only; pdf / moduleFiles_* = study material (PDF, Office docs, Excel, PPT, text, images, video, audio, etc.)
+// Course: image = cover/thumbnail only; pdf / moduleFiles_* = any study material file type
 const courseImageTypes = ["image/jpeg", "image/png", "image/jpg", "image/webp"];
-const courseStudyMaterialTypes = [
-  "application/pdf",
-  // Word / Docs
-  "application/msword",
-  "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-  "application/rtf",
-  "text/rtf",
-  "text/plain",
-  // Excel / Spreadsheets
-  "application/vnd.ms-excel",
-  "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-  "text/csv",
-  "application/csv",
-  // PowerPoint
-  "application/vnd.ms-powerpoint",
-  "application/vnd.openxmlformats-officedocument.presentationml.presentation",
-  // Archives & generic
-  "application/zip",
-  "application/x-zip-compressed",
-  "application/x-rar-compressed",
-  "application/vnd.rar",
-  "application/octet-stream",
-  // Images
-  "image/jpeg",
-  "image/png",
-  "image/jpg",
-  "image/webp",
-  "image/gif",
-  // Video
-  "video/mp4",
-  "video/mpeg",
-  "video/quicktime",
-  "video/x-msvideo",
-  "video/webm",
-  "video/x-ms-wmv",
-  "video/3gpp",
-  // Audio
-  "audio/mpeg",
-  "audio/mp3",
-  "audio/wav",
-  "audio/webm",
-  "audio/ogg",
-  "audio/mp4",
-  "audio/x-wav",
-  "audio/aac",
-  "audio/x-m4a",
-];
-
-const courseStudyMaterialExtensions = /\.(pdf|doc|docx|xls|xlsx|csv|ppt|pptx|txt|rtf|zip|rar|jpe?g|png|webp|gif|mp4|mpeg|mov|avi|webm|wmv|3gp|mp3|wav|ogg|m4a|aac)$/i;
-
-const isAllowedCourseStudyMaterial = (file) => {
-  if (!file) return false;
-  if (
-    file.mimetype?.startsWith("video/") ||
-    file.mimetype?.startsWith("audio/") ||
-    file.mimetype?.startsWith("image/")
-  ) {
-    return true;
-  }
-  if (courseStudyMaterialTypes.includes(file.mimetype)) {
-    // For generic octet-stream, still verify extension is a safe supported study material
-    if (file.mimetype === "application/octet-stream") {
-      return courseStudyMaterialExtensions.test(file.originalname || "");
-    }
-    return true;
-  }
-  return courseStudyMaterialExtensions.test(file.originalname || "");
-};
 
 const courseUploadFileFilter = (req, file, cb) => {
   const field = file.fieldname;
@@ -239,27 +171,8 @@ const courseUploadFileFilter = (req, file, cb) => {
     }
     return cb(new Error("Course image must be JPEG, PNG, or WEBP"), false);
   }
-  if (field === "pdf") {
-    if (isAllowedCourseStudyMaterial(file)) {
-      return cb(null, true);
-    }
-    return cb(
-      new Error(
-        "Unsupported study material file type. Allowed: PDF, Excel, Word, PowerPoint, Text, Images, Video, Audio, or ZIP."
-      ),
-      false
-    );
-  }
-  if (field.startsWith("moduleFiles_")) {
-    if (isAllowedCourseStudyMaterial(file)) {
-      return cb(null, true);
-    }
-    return cb(
-      new Error(
-        "Unsupported module file type. Allowed: PDF, Excel, Word, PowerPoint, Text, Images, Video, Audio, or ZIP."
-      ),
-      false
-    );
+  if (field === "pdf" || field.startsWith("moduleFiles_")) {
+    return cb(null, true);
   }
   cb(new Error("Unexpected field"), false);
 };
