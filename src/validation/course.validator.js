@@ -11,7 +11,9 @@ const moduleSchema = Joi.object({
     .items(
       Joi.object({
         url: Joi.string().trim().required(),
-        type: Joi.string().valid("pdf", "video", "audio").required(),
+        type: Joi.string()
+          .valid("pdf", "video", "audio", "doc", "docx", "excel", "ppt", "image", "file")
+          .required(),
         originalName: Joi.string().trim().allow("", null).optional(),
       }).unknown(true)
     )

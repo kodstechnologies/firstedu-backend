@@ -7,11 +7,57 @@ import {
   uploadImageToCloudinary,
   uploadVideoToCloudinary,
   uploadAudioToCloudinary,
+  uploadFileToCloudinary,
   deleteFileFromCloudinary,
 } from "../utils/s3Upload.js";
 
 const isVideo = (m) => m && m.startsWith("video/");
 const isAudio = (m) => m && m.startsWith("audio/");
+const isImage = (m) => m && m.startsWith("image/");
+
+const DOC_EXT_RE = /\.(doc|docx|rtf)$/i;
+const EXCEL_EXT_RE = /\.(xls|xlsx|csv)$/i;
+const PPT_EXT_RE = /\.(ppt|pptx)$/i;
+const PDF_EXT_RE = /\.pdf$/i;
+const VIDEO_EXT_RE = /\.(mp4|mpeg|mov|avi|webm|wmv|3gp)$/i;
+const AUDIO_EXT_RE = /\.(mp3|wav|ogg|m4a|aac)$/i;
+const IMAGE_EXT_RE = /\.(jpe?g|png|webp|gif)$/i;
+
+function resolveStudyMaterialContentType(mimetype = "", originalname = "") {
+  const m = String(mimetype).toLowerCase();
+  const name = String(originalname).toLowerCase();
+
+  if (m === "application/pdf" || PDF_EXT_RE.test(name)) return "pdf";
+  if (isVideo(m) || VIDEO_EXT_RE.test(name)) return "video";
+  if (isAudio(m) || AUDIO_EXT_RE.test(name)) return "audio";
+  if (
+    m === "application/msword" ||
+    m === "application/vnd.openxmlformats-officedocument.wordprocessingml.document" ||
+    m === "application/rtf" ||
+    m === "text/rtf" ||
+    DOC_EXT_RE.test(name)
+  ) {
+    return "docx";
+  }
+  if (
+    m === "application/vnd.ms-excel" ||
+    m === "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" ||
+    m === "text/csv" ||
+    m === "application/csv" ||
+    EXCEL_EXT_RE.test(name)
+  ) {
+    return "excel";
+  }
+  if (
+    m === "application/vnd.ms-powerpoint" ||
+    m === "application/vnd.openxmlformats-officedocument.presentationml.presentation" ||
+    PPT_EXT_RE.test(name)
+  ) {
+    return "ppt";
+  }
+  if (isImage(m) || IMAGE_EXT_RE.test(name)) return "image";
+  return "file";
+}
 
 function normaliseCourseFiles(files) {
   if (!Array.isArray(files)) return files || {};
@@ -22,20 +68,56 @@ function normaliseCourseFiles(files) {
   }, {});
 }
 
-/** Study material only: PDF, video, or audio (no image) */
+/** Upload study material: PDF, Excel, Word, PowerPoint, images, video, audio, or other supported files */
 async function uploadStudyMaterialFile(file) {
   const { mimetype, buffer, originalname } = file;
   const folder = "courses";
-  if (mimetype === "application/pdf") {
-    return { url: await uploadPDFToCloudinary(buffer, originalname, folder), contentType: "pdf", originalName: originalname };
+  const contentType = resolveStudyMaterialContentType(mimetype, originalname);
+
+  if (contentType === "pdf") {
+    return {
+      url: await uploadPDFToCloudinary(buffer, originalname, folder),
+      contentType: "pdf",
+      originalName: originalname,
+    };
   }
-  if (isVideo(mimetype)) {
-    return { url: await uploadVideoToCloudinary(buffer, originalname, folder), contentType: "video", originalName: originalname };
+  if (contentType === "video") {
+    return {
+      url: await uploadVideoToCloudinary(buffer, originalname, folder),
+      contentType: "video",
+      originalName: originalname,
+    };
   }
-  if (isAudio(mimetype)) {
-    return { url: await uploadAudioToCloudinary(buffer, originalname, folder), contentType: "audio", originalName: originalname };
+  if (contentType === "audio") {
+    return {
+      url: await uploadAudioToCloudinary(buffer, originalname, folder),
+      contentType: "audio",
+      originalName: originalname,
+    };
   }
-  throw new ApiError(400, "Study material must be PDF, video, or audio");
+  if (contentType === "image") {
+    return {
+      url: await uploadImageToCloudinary(
+        buffer,
+        originalname,
+        folder,
+        mimetype || "image/jpeg"
+      ),
+      contentType: "image",
+      originalName: originalname,
+    };
+  }
+
+  return {
+    url: await uploadFileToCloudinary(
+      buffer,
+      originalname,
+      folder,
+      mimetype || "application/octet-stream"
+    ),
+    contentType,
+    originalName: originalname,
+  };
 }
 
 /**
@@ -169,7 +251,10 @@ export const createCourse = async (data, adminId, files) => {
     data.isCertification === true || data.isCertification === "true";
   const studyFiles = files?.pdf || [];
   if (!isCertification && studyFiles.length === 0) {
-    throw new ApiError(400, "At least one study material file is required (PDF, video, or audio)");
+    throw new ApiError(
+      400,
+      "At least one study material file is required (PDF, Excel, Word, PowerPoint, image, video, audio, etc.)"
+    );
   }
 
   // Upload all study material files

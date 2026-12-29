@@ -25,7 +25,11 @@ const courseSchema = new mongoose.Schema(
     contents: [
       {
         url: { type: String, required: true, trim: true },
-        type: { type: String, enum: ["pdf", "video", "audio"], required: true },
+        type: {
+          type: String,
+          enum: ["pdf", "video", "audio", "doc", "docx", "excel", "ppt", "image", "file"],
+          required: true,
+        },
         originalName: { type: String, trim: true },
       },
     ],
@@ -38,7 +42,7 @@ const courseSchema = new mongoose.Schema(
             url: { type: String, required: true, trim: true },
             type: {
               type: String,
-              enum: ["pdf", "video", "audio"],
+              enum: ["pdf", "video", "audio", "doc", "docx", "excel", "ppt", "image", "file"],
               required: true,
             },
             originalName: { type: String, trim: true },

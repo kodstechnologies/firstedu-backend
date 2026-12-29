@@ -24,7 +24,10 @@ export const createCourse = asyncHandler(async (req, res) => {
     ? files.some((file) => file.fieldname === "pdf")
     : Boolean(files.pdf?.length);
   if (!isCertification && !hasGlobalStudyMaterial) {
-    throw new ApiError(400, "At least one study material file is required (PDF, video, or audio). Use field 'pdf'.");
+    throw new ApiError(
+      400,
+      "At least one study material file is required (PDF, Excel, Word, PowerPoint, image, video, audio, etc.). Use field 'pdf'."
+    );
   }
 
   const course = await courseService.createCourse(value, req.user._id, files);
